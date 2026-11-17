@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Starting Song Kiosk</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; }
+  body {
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    color: #ffe08a;
+    background: radial-gradient(ellipse at center, #183d28 0%, #09180f 72%);
+    font-family: system-ui, "Segoe UI", sans-serif;
+  }
+  main { display: grid; justify-items: center; gap: 28px; padding: 5vh 6vw; }
+  img { display: block; width: min(78vw, 78vh); height: min(70vh, 70vw); object-fit: contain; }
+  .status { display: flex; align-items: center; justify-content: center; gap: 14px; }
+  .spinner {
+    width: 30px;
+    height: 30px;
+    border: 4px solid rgba(255, 224, 138, .28);
+    border-top-color: #ffe08a;
+    border-radius: 50%;
+    animation: spin .85s linear infinite;
+  }
+  p { margin: 0; font-size: clamp(18px, 2.4vw, 30px); letter-spacing: .08em; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    .spinner { animation-duration: 2.5s; }
+  }
+  :root {
+    color-scheme: dark;
+    --forest: #10251b;
+    --cream: #fbf7ed;
+    --amber: #e8bd68;
+    --sage: #acc2ad;
+  }
+  body {
+    position: relative;
+    color: var(--cream);
+    background:
+      radial-gradient(ellipse at 50% 38%, rgba(83, 127, 86, .46) 0%, transparent 52%),
+      linear-gradient(145deg, #19382a 0%, var(--forest) 76%);
+    font-family: ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  }
+  body::before, body::after {
+    position: absolute;
+    inset: 18px;
+    border: 1px solid rgba(233, 215, 171, .14);
+    border-radius: 28px;
+    content: "";
+    pointer-events: none;
+  }
+  body::after {
+    inset: 26px;
+    border-color: rgba(233, 215, 171, .07);
+    border-radius: 22px;
+  }
+  main {
+    position: relative;
+    z-index: 1;
+    gap: clamp(18px, 4vh, 30px);
+    padding: 5vh 6vw;
+    animation: arrive .7s ease-out both;
+  }
+  main::before {
+    content: "FALCON CHRISTMAS";
+    color: var(--amber);
+    font-size: clamp(11px, 1.5vw, 14px);
+    font-weight: 750;
+    letter-spacing: .24em;
+  }
+  img {
+    width: min(70vw, 68vh);
+    height: min(60vh, 68vw);
+    filter: drop-shadow(0 18px 34px rgba(0, 0, 0, .22));
+  }
+  .status {
+    gap: 12px;
+    padding: 13px 20px;
+    border: 1px solid rgba(234, 224, 197, .15);
+    border-radius: 999px;
+    background: rgba(14, 35, 23, .42);
+    box-shadow: inset 0 1px rgba(255, 255, 255, .04);
+  }
+  .spinner {
+    width: 20px;
+    height: 20px;
+    border-width: 2px;
+    border-color: rgba(232, 189, 104, .28);
+    border-top-color: var(--amber);
+  }
+  p {
+    color: var(--sage);
+    font-size: clamp(15px, 2vw, 19px);
+    font-weight: 550;
+    letter-spacing: .045em;
+  }
+  @keyframes arrive {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @media (max-height: 560px) {
+    main { gap: 12px; padding: 4vh 5vw; }
+    img { width: min(55vw, 52vh); height: min(48vh, 55vw); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    main { animation: none; }
+    .spinner { animation: none; }
+  }
+</style>
+</head>
+<body>
+<main aria-busy="true">
+  <img src="Site%20Logo%20Transparent%204.png" alt="Falcon Christmas">
+  <div class="status" role="status" aria-live="polite">
+    <span class="spinner" aria-hidden="true"></span>
+    <p>Warming up the music…</p>
+  </div>
+</main>
+<script>
+  const MIN_SPLASH_MS = 5000;
+  const splashStartedAt = performance.now();
+  const readyImage = new Image();
+  function checkServer() {
+    readyImage.onload = () => {
+      const remaining = Math.max(0, MIN_SPLASH_MS - (performance.now() - splashStartedAt));
+      setTimeout(() => location.replace('http://127.0.0.1:8080/'), remaining);
+    };
+    readyImage.onerror = () => setTimeout(checkServer, 1200);
+    readyImage.src = 'http://127.0.0.1:8080/startup-logo.png?check=' + Date.now();
+  }
+  checkServer();
+</script>
+</body>
+</html>

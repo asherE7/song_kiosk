@@ -1,0 +1,933 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Pick a Song</title>
+<style>
+  * { box-sizing: border-box; -webkit-user-select: none; user-select: none; }
+  html, body { margin: 0; height: 100%; background: #0b1d12; color: #fff;
+    font-family: system-ui, "Segoe UI", Roboto, Arial, sans-serif; }
+  body { display: flex; flex-direction: column; padding: 16px; gap: 14px; }
+  #kioskScreen { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 14px; }
+  h1 { margin: 0; text-align: center; font-size: 40px; color: #ffd76a; }
+  #banner { display: none; background: #8a1c1c; padding: 10px; border-radius: 12px;
+    text-align: center; font-size: 22px; }
+  #now { background: #12331f; border: 2px solid #2f7a4b; border-radius: 16px;
+    padding: 14px; text-align: center; font-size: 26px; }
+  #now small { display: block; color: #9fd8b2; font-size: 18px; margin-bottom: 4px; }
+  #grid { flex: 1; overflow-y: auto; display: grid; grid-template-columns: 1fr;
+    gap: 12px; align-content: start; }
+  button { font: inherit; font-size: 32px; font-weight: 700; min-height: 110px;
+    padding: 12px; border: 0; border-radius: 18px; background: #c8312f; color: #fff;
+    box-shadow: 0 4px 0 #7d1b1a; }
+  button:active { transform: translateY(3px); box-shadow: 0 1px 0 #7d1b1a; }
+  button:disabled { opacity: .5; }
+  button.quiet { background: #2b4a39; box-shadow: 0 4px 0 #17291f; min-height: 70px;
+    font-size: 24px; }
+  button.small { min-height: 64px; font-size: 22px; padding: 8px 18px; border-radius: 14px; }
+  #queue { background: #12331f; border-radius: 16px; padding: 12px 16px;
+    font-size: 22px; min-height: 70px; }
+  #queue small { display: block; color: #9fd8b2; font-size: 18px; margin-bottom: 4px; }
+  #admin { display: grid; grid-template-columns: 1fr; gap: 12px; }
+  #toast { position: fixed; left: 16px; right: 16px; bottom: 24px; padding: 16px;
+    background: #ffd76a; color: #222; border-radius: 14px; text-align: center;
+    font-size: 24px; font-weight: 700; display: none; z-index: 30; }
+
+  #modal { position: fixed; inset: 0; background: rgba(0,0,0,.88); display: flex;
+    align-items: center; justify-content: center; padding: 16px; z-index: 20; }
+  .panel { background: #12331f; border: 2px solid #2f7a4b; border-radius: 22px;
+    padding: 20px; width: 100%; max-width: 560px; text-align: center; max-height: 100%;
+    overflow-y: auto; }
+  .panel h2 { margin: 0 0 10px; font-size: 34px; color: #ffd76a; }
+  #dots { display: flex; justify-content: center; gap: 14px; margin: 8px 0; }
+  #dots span { width: 26px; height: 26px; border-radius: 50%; border: 3px solid #9fd8b2; }
+  #dots span.on { background: #ffd76a; border-color: #ffd76a; }
+  #pinMsg { min-height: 32px; font-size: 22px; color: #ffb4b4; margin-bottom: 8px; }
+  #keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  #keys button { min-height: 92px; font-size: 40px; background: #2b4a39;
+    box-shadow: 0 4px 0 #17291f; }
+  #volNum { font-size: 80px; font-weight: 800; color: #ffd76a; margin: 4px 0 10px; }
+  #volRow { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+  #volRow button { font-size: 56px; min-height: 100px; }
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%;
+    height: 18px; border-radius: 9px; background: #2f7a4b; outline: none; margin: 18px 0; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 64px;
+    height: 64px; border-radius: 50%; background: #ffd76a; border: 0; }
+  .count { margin: 14px 0 4px; font-size: 22px; color: #9fd8b2; }
+  .row2 { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 10px; }
+  #qNow { font-size: 24px; margin-bottom: 8px; }
+  #qNow small { display: block; color: #9fd8b2; font-size: 18px; }
+  #qList { display: grid; gap: 8px; margin: 10px 0; max-height: 38vh; overflow-y: auto; }
+  .qrow { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    background: #0b1d12; border-radius: 14px; padding: 8px 8px 8px 16px; font-size: 24px;
+    text-align: left; }
+  .qrow span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #qEmpty { font-size: 22px; color: #9fd8b2; padding: 10px; }
+  .row3 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .hint { font-size: 18px; color: #9fd8b2; margin: 8px 0 0; }
+  .menuActions { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  #sleepScreen { position: fixed; inset: 0; display: none; background: #000; z-index: 19; }
+
+  :root {
+    color-scheme: dark;
+    --forest-950: #10251b;
+    --forest-900: #173326;
+    --forest-800: #214533;
+    --forest-700: #315b43;
+    --sage-500: #9db8a2;
+    --cream-100: #fbf7ed;
+    --cream-200: #f0e8d8;
+    --amber-400: #e8bd68;
+    --amber-500: #d7a94f;
+    --ink: #20372a;
+    --danger: #a9473d;
+  }
+  html, body {
+    width: 100%;
+    background: var(--forest-950);
+    color: var(--cream-100);
+    overflow-x: hidden;
+  }
+  body {
+    min-height: 100vh;
+    min-height: 100dvh;
+    align-items: center;
+    padding: clamp(12px, 2.4vw, 32px);
+    gap: clamp(10px, 1.5vh, 16px);
+    background:
+      radial-gradient(ellipse at 50% -18%, rgba(80, 119, 83, .4), transparent 58%),
+      linear-gradient(145deg, #19382a 0%, var(--forest-950) 62%);
+  }
+  #kioskScreen {
+    width: min(100%, 1120px);
+    min-width: 0;
+    align-self: center;
+    margin: 0 auto;
+    gap: clamp(10px, 1.6vh, 16px);
+  }
+  h1 {
+    color: var(--cream-100);
+    font-size: clamp(30px, 4vw, 46px);
+    font-weight: 750;
+    letter-spacing: -.035em;
+    line-height: 1.05;
+    padding-top: 2px;
+  }
+  h1::before {
+    content: "FALCON CHRISTMAS  ·  SONG KIOSK";
+    display: block;
+    margin-bottom: 7px;
+    color: var(--amber-400);
+    font-size: 12px;
+    font-weight: 750;
+    letter-spacing: .2em;
+  }
+  #banner {
+    border: 1px solid rgba(255, 222, 194, .24);
+    background: #71362f;
+    color: #fff4e8;
+    padding: 12px 16px;
+    border-radius: 14px;
+    font-size: clamp(17px, 2vw, 21px);
+  }
+  #now, #queue {
+    border: 1px solid rgba(205, 222, 198, .18);
+    border-radius: 18px;
+    background: linear-gradient(120deg, rgba(42, 79, 56, .96), rgba(29, 59, 42, .96));
+    box-shadow: 0 10px 24px rgba(0, 0, 0, .14), inset 0 1px rgba(255, 255, 255, .035);
+  }
+  #now {
+    border-left: 4px solid var(--amber-400);
+    padding: 14px 20px;
+    font-size: clamp(21px, 2.8vw, 28px);
+    font-weight: 650;
+    overflow-wrap: anywhere;
+  }
+  #now small, #queue small {
+    color: #c5d5c4;
+    font-size: 12px;
+    font-weight: 750;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+  }
+  #grid {
+    width: 100%;
+    min-width: 0;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap: 12px;
+    padding: 2px 3px 6px;
+    scrollbar-color: var(--forest-700) transparent;
+  }
+  button {
+    min-width: 0;
+    max-width: 100%;
+    min-height: 76px;
+    border: 1px solid rgba(255, 255, 255, .08);
+    border-radius: 17px;
+    background: var(--forest-700);
+    color: var(--cream-100);
+    box-shadow: 0 4px 0 #1b3929, 0 8px 18px rgba(0, 0, 0, .14);
+    font-size: clamp(19px, 2.5vw, 25px);
+    font-weight: 680;
+    line-height: 1.2;
+    padding: 14px 18px;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: transform .16s ease, background-color .16s ease, box-shadow .16s ease, opacity .16s ease;
+  }
+  button:active {
+    transform: translateY(2px);
+    box-shadow: 0 2px 0 #1b3929, 0 4px 10px rgba(0, 0, 0, .12);
+  }
+  button:focus-visible, input:focus-visible {
+    outline: 3px solid var(--amber-400);
+    outline-offset: 3px;
+  }
+  button:disabled { opacity: .48; cursor: not-allowed; }
+  #grid button {
+    min-height: 104px;
+    border: 1px solid rgba(239, 216, 164, .2);
+    border-radius: 20px;
+    background: linear-gradient(145deg, #37694a, #28563b);
+    box-shadow: 0 5px 0 #1b3929, 0 12px 24px rgba(0, 0, 0, .16);
+    font-size: clamp(23px, 3vw, 32px);
+  }
+  #grid button:hover:not(:disabled) { background: linear-gradient(145deg, #427853, #326344); }
+  button.quiet {
+    min-height: 62px;
+    border: 1px solid rgba(226, 236, 218, .14);
+    border-radius: 15px;
+    background: #2b4937;
+    box-shadow: 0 3px 0 #14291d, 0 7px 14px rgba(0, 0, 0, .12);
+    color: #f5f2e8;
+    font-size: clamp(17px, 2vw, 21px);
+  }
+  button.quiet:hover:not(:disabled) { background: #365b43; }
+  button.small {
+    min-height: 52px;
+    border-radius: 12px;
+    background: #87463b;
+    box-shadow: 0 3px 0 #542b27;
+    font-size: 17px;
+  }
+  #queue {
+    min-height: 64px;
+    padding: 11px 17px;
+    font-size: clamp(16px, 2vw, 20px);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  #queue small { margin-bottom: 2px; }
+  #admin { display: flex; justify-content: center; }
+  #menuBtn { width: min(100%, 260px); }
+  #toast {
+    left: 50%;
+    right: auto;
+    bottom: max(20px, env(safe-area-inset-bottom));
+    width: min(calc(100% - 32px), 560px);
+    padding: 15px 20px 15px 60px;
+    transform: translateX(-50%);
+    border: 1px solid rgba(255, 255, 255, .16);
+    border-left: 4px solid var(--sage-500);
+    border-radius: 17px;
+    background: rgba(25, 54, 38, .97);
+    color: var(--cream-100);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, .34), inset 0 1px rgba(255, 255, 255, .05);
+    text-align: left;
+    font-size: clamp(16px, 2vw, 20px);
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    animation: toast-enter .24s cubic-bezier(.2, .75, .25, 1) both;
+  }
+  #toast::before {
+    position: absolute;
+    top: 50%;
+    left: 17px;
+    display: grid;
+    width: 28px;
+    height: 28px;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--sage-500);
+    color: var(--forest-950);
+    content: "i";
+    font-size: 17px;
+    font-weight: 850;
+    transform: translateY(-50%);
+  }
+  #toast.toast--success { border-left-color: #9dc9a0; }
+  #toast.toast--success::before { content: "✓"; background: #9dc9a0; }
+  #toast.toast--warning { border-left-color: var(--amber-400); }
+  #toast.toast--warning::before { content: "!"; background: var(--amber-400); }
+  #toast.toast--error { border-left-color: #e58b79; }
+  #toast.toast--error::before { content: "×"; background: #e58b79; }
+  @keyframes toast-enter {
+    from { opacity: 0; transform: translate(-50%, 12px) scale(.98); }
+    to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  }
+  @keyframes toast-exit {
+    to { opacity: 0; transform: translate(-50%, 12px) scale(.98); }
+  }
+  #toast.toast--leaving {
+    animation: toast-exit .2s ease-in both;
+    pointer-events: none;
+  }
+  #modal {
+    padding: clamp(12px, 3vw, 28px);
+    background: rgba(8, 20, 14, .78);
+    backdrop-filter: blur(9px);
+    -webkit-backdrop-filter: blur(9px);
+  }
+  .panel {
+    width: min(100%, 560px);
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    padding: clamp(20px, 4vw, 30px);
+    border: 1px solid rgba(255, 255, 255, .7);
+    border-radius: 24px;
+    background: var(--cream-100);
+    color: var(--ink);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, .36), inset 0 1px #fff;
+  }
+  .panel h2 {
+    margin-bottom: 18px;
+    color: var(--forest-800);
+    font-size: clamp(27px, 4vw, 34px);
+    font-weight: 760;
+    letter-spacing: -.03em;
+  }
+  #dots { gap: 12px; margin: 12px 0; }
+  #dots span { width: 20px; height: 20px; border: 2px solid #91a995; }
+  #dots span.on { border-color: var(--forest-700); background: var(--forest-700); }
+  #pinMsg { min-height: 30px; color: #a43e35; font-size: 17px; font-weight: 600; }
+  #keys { gap: 9px; }
+  #keys button {
+    min-height: clamp(58px, 11vh, 82px);
+    border: 1px solid rgba(255, 255, 255, .12);
+    border-radius: 15px;
+    background: #315b43;
+    box-shadow: 0 3px 0 #1c3a29;
+    color: var(--cream-100);
+    font-size: clamp(27px, 5vh, 38px);
+  }
+  #keys button:hover:not(:disabled) { background: #3c6b50; }
+  #volNum { color: var(--forest-800); font-size: clamp(60px, 12vh, 80px); }
+  #volRow button { min-height: 82px; font-size: 44px; }
+  input[type=range] {
+    height: 12px;
+    margin: 24px 0;
+    background: #d5dfd1;
+    accent-color: var(--forest-700);
+  }
+  input[type=range]::-webkit-slider-thumb {
+    width: 42px;
+    height: 42px;
+    border: 4px solid var(--cream-100);
+    background: var(--forest-700);
+    box-shadow: 0 2px 8px rgba(22, 43, 29, .3);
+  }
+  input[type=range]::-moz-range-thumb {
+    width: 34px;
+    height: 34px;
+    border: 4px solid var(--cream-100);
+    border-radius: 50%;
+    background: var(--forest-700);
+    box-shadow: 0 2px 8px rgba(22, 43, 29, .3);
+  }
+  .count { color: #617c65; font-size: 16px; font-weight: 650; }
+  .row2 { margin-top: 16px; }
+  #qNow {
+    padding: 12px 14px;
+    border: 1px solid #e0e5d9;
+    border-radius: 14px;
+    background: #f1f3eb;
+    color: var(--ink);
+    font-size: 19px;
+    overflow-wrap: anywhere;
+  }
+  #qNow small { color: #718576; font-size: 12px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
+  #qList { max-height: 32vh; scrollbar-color: #9eaf9d transparent; }
+  .qrow {
+    border: 1px solid #e5e6db;
+    border-radius: 14px;
+    background: #f3f2e9;
+    color: var(--ink);
+    font-size: clamp(16px, 2vw, 19px);
+  }
+  #qEmpty { color: #718576; font-size: 17px; }
+  .row3 { gap: 8px; }
+  .row3 button { min-height: 62px; font-size: 16px; }
+  .hint { color: #6a806e; font-size: 15px; line-height: 1.45; }
+  .menuActions { gap: 9px; }
+  #sleepScreen { background: #07120c; }
+
+  @media (orientation: landscape) and (min-width: 760px) {
+    #grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #grid button { min-height: clamp(76px, 17vh, 104px); }
+    #now { padding: 10px 18px; }
+  }
+  @media (max-height: 620px) {
+    body { padding: 10px 20px; gap: 8px; }
+    #kioskScreen { gap: 8px; }
+    h1 { font-size: 30px; }
+    h1::before { margin-bottom: 3px; font-size: 10px; }
+    #grid button { min-height: 70px; }
+    #now { padding: 8px 14px; font-size: 20px; }
+    #queue { min-height: 52px; padding: 7px 13px; }
+    #menuBtn { min-height: 50px; }
+    .panel { padding: 18px; }
+    .panel h2 { margin-bottom: 10px; }
+    #pinMsg { min-height: 24px; }
+    #keys button { min-height: 56px; }
+  }
+  @media (orientation: landscape) and (max-height: 650px) {
+    body { justify-content: center; }
+    #kioskScreen {
+      flex: 0 1 auto;
+      max-height: 100%;
+      justify-content: center;
+    }
+    #grid {
+      flex: 0 1 auto;
+      max-height: 45vh;
+      align-content: center;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+    #toast { animation: none; }
+  }
+</style>
+</head>
+<body>
+  <main id="kioskScreen" inert>
+  <h1>Pick a Song</h1>
+  <div id="banner" role="alert" aria-live="assertive"></div>
+  <div id="now"><small>Now playing</small><span id="nowText">Nothing yet</span></div>
+  <div id="grid"></div>
+  <div id="queue"><small>Up next</small><span id="queueText">Queue is empty</span></div>
+  <div id="admin">
+    <button id="menuBtn" class="quiet">Menu</button>
+  </div>
+  </main>
+  <div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <div id="modal" role="dialog" aria-modal="true" aria-label="Kiosk PIN">
+    <div class="panel" id="pinPane">
+      <h2 id="pinTitle">Startup PIN</h2>
+      <div id="dots"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+      <div id="pinMsg"></div>
+      <div id="keys"></div>
+      <div class="row2"><button id="pinCancel" class="quiet" style="display:none">Cancel</button></div>
+    </div>
+
+    <div class="panel" id="menuPane" style="display:none">
+      <h2>Menu</h2>
+      <div class="menuActions">
+        <button id="menuVolBtn" class="quiet">Volume</button>
+        <button id="menuQueueBtn" class="quiet">Manage Queue</button>
+        <button id="menuPowerBtn" class="quiet">Power</button>
+        <button id="menuCloseBtn" class="quiet">Close Menu</button>
+      </div>
+      <div class="count" id="menuCount"></div>
+    </div>
+
+    <div class="panel" id="volPane" style="display:none">
+      <h2>Volume</h2>
+      <div id="volNum">--</div>
+      <input type="range" id="slider" min="0" max="100" step="5" value="50">
+      <div id="volRow">
+        <button id="volDown">&minus;</button>
+        <button id="volUp">+</button>
+      </div>
+      <div class="count" id="count"></div>
+      <div class="row2"><button id="lockBtn" class="quiet">Back to Menu</button></div>
+    </div>
+
+    <div class="panel" id="queuePane" style="display:none">
+      <h2>Manage Queue</h2>
+      <div id="qNow"><small>Now playing</small><span id="qNowText">Nothing yet</span></div>
+      <div class="row3">
+        <button id="skipBtn" class="quiet">Skip current song</button>
+        <button id="stopBtn" class="quiet">Stop and hold queue</button>
+        <button id="resumeBtn" class="quiet" style="display:none; grid-column: 1 / -1">Resume queue</button>
+      </div>
+      <div class="hint" id="holdHint">Stop holds the queue until you tap Resume.</div>
+      <div id="qList"></div>
+      <button id="clearBtn" class="quiet">Clear queue</button>
+      <div class="count" id="qCount"></div>
+      <div class="row2"><button id="qDone" class="quiet">Back to Menu</button></div>
+    </div>
+
+    <div class="panel" id="powerPane" style="display:none">
+      <h2>Power</h2>
+      <p class="hint">Power actions affect the whole Pi. Tap a choice twice to confirm.</p>
+      <div class="menuActions">
+        <button id="rebootBtn" class="quiet">Reboot</button>
+        <button id="shutdownBtn" class="quiet">Shutdown</button>
+        <button id="sleepBtn" class="quiet">Sleep Screen</button>
+        <button id="powerBackBtn" class="quiet">Back to Menu</button>
+      </div>
+    </div>
+  </div>
+  <div id="sleepScreen" aria-label="Kiosk asleep"></div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const grid = $('grid');
+  const toast = $('toast');
+  let toastTimer = null;
+  let toastHideTimer = null;
+  let fppVolume = null;
+  let lastState = null;
+
+  function showToast(msg, type = 'info') {
+    clearTimeout(toastTimer);
+    clearTimeout(toastHideTimer);
+    toast.textContent = msg;
+    toast.className = 'toast--' + type;
+    toast.style.display = 'block';
+    toastTimer = setTimeout(() => {
+      toast.classList.add('toast--leaving');
+      toastHideTimer = setTimeout(() => { toast.style.display = 'none'; }, 220);
+    }, 2500);
+  }
+
+  async function postJSON(url, body) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* ignore */ }
+    return { status: res.status, data: data };
+  }
+
+  /* ---------- songs and queue ---------- */
+  async function loadSongs() {
+    try {
+      const songs = await (await fetch('/api/songs')).json();
+      grid.textContent = '';
+      for (const s of songs) {
+        const b = document.createElement('button');
+        b.textContent = s.title;
+        b.addEventListener('click', () => requestSong(s, b));
+        grid.appendChild(b);
+      }
+    } catch (e) {
+      setTimeout(loadSongs, 2000);
+    }
+  }
+
+  async function requestSong(song, btn) {
+    btn.disabled = true;
+    try {
+      const r = await postJSON('/api/request', { playlist: song.playlist });
+      showToast(r.data.message || 'Done', r.data.ok ? 'success' : 'warning');
+    } catch (e) {
+      showToast('Something went wrong, try again', 'error');
+    }
+    setTimeout(() => { btn.disabled = false; }, 800);
+    refresh();
+  }
+
+  async function refresh() {
+    try {
+      const st = await (await fetch('/api/state')).json();
+      lastState = st;
+      const banner = $('banner');
+      if (!st.fpp_ok) {
+        banner.textContent = "Can't reach the light controller";
+        banner.style.display = 'block';
+      } else if (st.queue_error) {
+        banner.textContent = st.queue_error;
+        banner.style.display = 'block';
+      } else {
+        banner.style.display = 'none';
+      }
+      $('nowText').textContent = st.playing || (st.paused ? 'On hold' : 'Nothing yet');
+      const qt = st.queue.length
+        ? st.queue.map((t, i) => (i + 1) + '. ' + t).join('   ') : 'Queue is empty';
+      $('queueText').textContent = (st.paused ? 'ON HOLD. ' : '') + qt;
+      if (typeof st.volume === 'number') fppVolume = st.volume;
+      if (adminSession && activePane === 'queuePane') renderQueue(false);
+    } catch (e) {
+      $('banner').style.display = 'block';
+    }
+  }
+
+  /* ---------- shared admin PIN session ---------- */
+  let pin = '';
+  let pinBusy = false;
+  let pinScope = 'startup';
+  let idleTimer = null;
+  let sessionTimer = null;
+  let adminSession = null;
+  let activePane = null;
+  let wakePending = false;
+  let startupComplete = false;
+  let kioskStarted = false;
+
+  const keysEl = $('keys');
+  ['1','2','3','4','5','6','7','8','9','Clear','0','Back'].forEach((k) => {
+    const b = document.createElement('button');
+    b.textContent = k === 'Back' ? '\u232B' : (k === 'Clear' ? 'C' : k);
+    b.addEventListener('click', () => pressKey(k));
+    keysEl.appendChild(b);
+  });
+
+  function renderDots() {
+    const dots = $('dots').children;
+    for (let i = 0; i < dots.length; i++) dots[i].className = i < pin.length ? 'on' : '';
+  }
+
+  function resetIdle() {
+    clearTimeout(idleTimer);
+    if (startupComplete) idleTimer = setTimeout(closeModal, 30000);
+  }
+
+  function hidePanes() {
+    $('pinPane').style.display = 'none';
+    $('menuPane').style.display = 'none';
+    $('volPane').style.display = 'none';
+    $('queuePane').style.display = 'none';
+    $('powerPane').style.display = 'none';
+  }
+
+  function showPinPane(msg) {
+    pin = '';
+    renderDots();
+    $('pinTitle').textContent = startupComplete ? 'Admin PIN' : 'Startup PIN';
+    $('pinCancel').style.display = startupComplete ? '' : 'none';
+    $('pinMsg').textContent = msg || '';
+    hidePanes();
+    $('pinPane').style.display = 'block';
+    resetIdle();
+  }
+
+  function closeModal() {
+    if (!startupComplete) return;
+    clearTimeout(idleTimer);
+    $('modal').style.display = 'none';
+    activePane = null;
+    pin = '';
+    renderDots();
+  }
+
+  function pressKey(k) {
+    if (pinBusy) return;
+    resetIdle();
+    $('pinMsg').textContent = '';
+    if (k === 'Clear') pin = '';
+    else if (k === 'Back') pin = pin.slice(0, -1);
+    else if (pin.length < 6) pin += k;
+    renderDots();
+    if (pin.length === 6) submitPin();
+  }
+
+  async function submitPin() {
+    pinBusy = true;
+    const scope = pinScope;
+    try {
+      const r = await postJSON('/api/unlock', { pin: pin, scope: scope });
+      const seconds = Number(r.data.seconds);
+      const min = Number(r.data.min), max = Number(r.data.max), step = Number(r.data.step);
+      if (r.data.ok && scope === 'startup' && r.data.scope === 'startup') {
+        startupComplete = true;
+        pinScope = 'admin';
+        $('kioskScreen').inert = false;
+        closeModal();
+        startKiosk();
+      } else if (r.data.ok && scope === 'admin' &&
+          typeof r.data.token === 'string' && r.data.token.length > 0 &&
+          Number.isFinite(seconds) && seconds > 0 && Number.isFinite(min) &&
+          Number.isFinite(max) && Number.isFinite(step) && min <= max && step > 0) {
+        adminSession = {
+          token: r.data.token,
+          end: Date.now() + seconds * 1000,
+          min: min, max: max, step: step
+        };
+        if (wakePending) {
+          wakePending = false;
+          $('sleepScreen').style.display = 'none';
+          closeModal();
+          startSessionTimer();
+          showToast('Kiosk awake', 'success');
+        } else {
+          showMenu();
+        }
+      } else {
+        showPinPane(r.data.ok ? 'Invalid server response' : (r.data.message || 'Wrong PIN'));
+      }
+    } catch (e) {
+      showPinPane('Something went wrong');
+    }
+    pinBusy = false;
+  }
+
+  /* ---------- menu and volume ---------- */
+  let sendTimer = null;
+  let curVol = 50;
+
+  function clampVol(v) {
+    return Math.max(adminSession.min, Math.min(adminSession.max, v));
+  }
+
+  function renderVol() {
+    $('volNum').textContent = curVol + '%';
+    $('slider').value = curVol;
+    $('volDown').disabled = curVol <= adminSession.min;
+    $('volUp').disabled = curVol >= adminSession.max;
+  }
+
+  function startSessionTimer() {
+    clearInterval(sessionTimer);
+    sessionTimer = setInterval(tickAdmin, 500);
+    tickAdmin();
+  }
+
+  function showMenu() {
+    if (!adminSession) return;
+    resetConfirmations();
+    clearTimeout(idleTimer);
+    hidePanes();
+    $('modal').style.display = 'flex';
+    $('menuPane').style.display = 'block';
+    activePane = 'menuPane';
+    startSessionTimer();
+  }
+
+  function showVolPane(v) {
+    if (!adminSession) return;
+    clearTimeout(idleTimer);
+    const s = $('slider');
+    s.min = adminSession.min; s.max = adminSession.max; s.step = adminSession.step;
+    curVol = clampVol(typeof v === 'number' ? v : Math.round((adminSession.min + adminSession.max) / 2));
+    renderVol();
+    hidePanes();
+    $('volPane').style.display = 'block';
+    activePane = 'volPane';
+    startSessionTimer();
+  }
+
+  function tickAdmin() {
+    if (!adminSession) return;
+    const left = Math.ceil((adminSession.end - Date.now()) / 1000);
+    if (left <= 0) { lockNow('Admin menu locked again'); return; }
+    const m = Math.floor(left / 60), sec = left % 60;
+    const label = 'Menu locks in ' + m + ':' + (sec < 10 ? '0' : '') + sec;
+    $('menuCount').textContent = label;
+    $('count').textContent = label;
+    $('qCount').textContent = label;
+  }
+
+  function setVol(v) {
+    if (!adminSession) return;
+    curVol = clampVol(v);
+    renderVol();
+    clearTimeout(sendTimer);
+    sendTimer = setTimeout(sendVol, 250);
+  }
+
+  async function sendVol() {
+    if (!adminSession) return;
+    try {
+      const r = await postJSON('/api/volume', { token: adminSession.token, volume: curVol });
+      if (r.status === 403) { lockNow('Admin menu locked again'); return; }
+      if (!r.data.ok) showToast(r.data.message || 'Could not change volume', 'error');
+    } catch (e) {
+      showToast('Could not change volume', 'error');
+    }
+  }
+
+  function lockNow(msg) {
+    const token = adminSession ? adminSession.token : null;
+    adminSession = null;
+    clearInterval(sessionTimer);
+    clearInterval(qTimer);
+    clearTimeout(sendTimer);
+    qSig = '';
+    if (token) postJSON('/api/lock', { token: token }).catch(() => {});
+    closeModal();
+    if (msg) showToast(msg);
+  }
+
+  /* ---------- manage queue and power ---------- */
+  let qTimer = null;
+  let qSig = '';
+
+  function showQueuePane() {
+    if (!adminSession) return;
+    clearTimeout(idleTimer);
+    hidePanes();
+    $('queuePane').style.display = 'block';
+    activePane = 'queuePane';
+    qTick();
+    renderQueue(true);
+  }
+
+  function qTick() {
+    if (!adminSession) return;
+    const left = Math.ceil((adminSession.end - Date.now()) / 1000);
+    if (left <= 0) { lockNow('Admin menu locked again'); return; }
+    const m = Math.floor(left / 60), sec = left % 60;
+    $('qCount').textContent = 'Menu locks in ' + m + ':' + (sec < 10 ? '0' : '') + sec;
+  }
+
+  function renderQueue(force) {
+    const st = lastState || { playing: null, status: 'idle', queue_items: [] };
+    const items = st.queue_items || [];
+    const sig = JSON.stringify([st.playing, st.status, items, st.paused]);
+    if (!force && sig === qSig) return;
+    qSig = sig;
+    $('qNowText').textContent = st.playing || (st.paused ? 'On hold' : 'Nothing yet');
+    $('skipBtn').disabled = st.status === 'idle';
+    $('stopBtn').style.display = st.paused ? 'none' : '';
+    $('resumeBtn').style.display = st.paused ? '' : 'none';
+    $('holdHint').textContent = st.paused
+      ? 'The queue is on hold. Tap Resume to start the next song.'
+      : 'Stop holds the queue until you tap Resume.';
+    $('clearBtn').disabled = items.length === 0;
+    const list = $('qList');
+    list.textContent = '';
+    if (items.length === 0) {
+      const e = document.createElement('div');
+      e.id = 'qEmpty';
+      e.textContent = 'Queue is empty';
+      list.appendChild(e);
+    }
+    items.forEach((it, i) => {
+      const row = document.createElement('div');
+      row.className = 'qrow';
+      const label = document.createElement('span');
+      label.textContent = (i + 1) + '. ' + it.title;
+      const btn = document.createElement('button');
+      btn.className = 'small';
+      btn.textContent = 'Remove';
+      btn.addEventListener('click', () => queueAction('/api/queue/remove', { playlist: it.playlist }));
+      row.appendChild(label);
+      row.appendChild(btn);
+      list.appendChild(row);
+    });
+  }
+
+  async function queueAction(url, extra) {
+    if (!adminSession) return;
+    try {
+      const body = Object.assign({ token: adminSession.token }, extra || {});
+      const r = await postJSON(url, body);
+      if (r.status === 403 && r.data.locked) { lockNow('Admin menu locked again'); return; }
+      showToast(r.data.message || (r.data.ok ? 'Done' : 'Could not do that'),
+        r.data.ok ? 'success' : 'warning');
+    } catch (e) {
+      showToast('Something went wrong, try again', 'error');
+    }
+    refresh();
+  }
+
+  function showPowerPane() {
+    if (!adminSession) return;
+    hidePanes();
+    $('powerPane').style.display = 'block';
+    activePane = 'powerPane';
+  }
+
+  async function sendPowerAction(action) {
+    if (!adminSession) return;
+    try {
+      const r = await postJSON('/api/power/' + action, { token: adminSession.token });
+      if (r.status === 403 && r.data.locked) { lockNow('Admin menu locked again'); return; }
+      if (r.data.ok) {
+        showToast(r.data.message || 'Power action started', 'success');
+        lockNow(null);
+      } else {
+        showToast(r.data.message || 'Could not perform power action', 'error');
+      }
+    } catch (e) {
+      showToast('Could not contact the kiosk server', 'error');
+    }
+  }
+
+  function enterSleep() {
+    lockNow(null);
+    wakePending = true;
+    $('sleepScreen').style.display = 'block';
+  }
+
+  function startKiosk() {
+    if (kioskStarted) return;
+    kioskStarted = true;
+    loadSongs();
+    refresh();
+    setInterval(refresh, 2000);
+  }
+
+  const confirmationResets = new Set();
+
+  function resetConfirmations() {
+    confirmationResets.forEach((reset) => reset());
+  }
+
+  // A button that needs a second tap to confirm (so nothing happens by accident)
+  function confirmable(btn, idleLabel, armedLabel, action) {
+    let armed = false, t = null;
+    const reset = () => {
+      armed = false;
+      clearTimeout(t);
+      btn.textContent = idleLabel;
+    };
+    confirmationResets.add(reset);
+    btn.addEventListener('click', () => {
+      if (!armed) {
+        armed = true;
+        btn.textContent = armedLabel;
+        clearTimeout(t);
+        t = setTimeout(() => { armed = false; btn.textContent = idleLabel; }, 3000);
+        return;
+      }
+      reset();
+      action();
+    });
+  }
+
+  /* ---------- wiring ---------- */
+  $('menuBtn').addEventListener('click', () => {
+    if (!startupComplete) return;
+    pinScope = 'admin';
+    $('modal').style.display = 'flex';
+    if (adminSession && Date.now() < adminSession.end) showMenu();
+    else showPinPane('');
+  });
+  $('pinCancel').addEventListener('click', closeModal);
+  $('menuVolBtn').addEventListener('click', () => showVolPane(fppVolume));
+  $('menuQueueBtn').addEventListener('click', showQueuePane);
+  $('menuPowerBtn').addEventListener('click', showPowerPane);
+  $('menuCloseBtn').addEventListener('click', () => lockNow('Admin menu locked'));
+  $('lockBtn').addEventListener('click', showMenu);
+  $('qDone').addEventListener('click', showMenu);
+  $('powerBackBtn').addEventListener('click', showMenu);
+  $('volDown').addEventListener('click', () => setVol(curVol - adminSession.step));
+  $('volUp').addEventListener('click', () => setVol(curVol + adminSession.step));
+  $('slider').addEventListener('input', (e) => setVol(parseInt(e.target.value, 10)));
+  $('sleepScreen').addEventListener('click', () => {
+    if (!wakePending) return;
+    pinScope = 'admin';
+    $('modal').style.display = 'flex';
+    showPinPane('Enter admin PIN to wake');
+  });
+  confirmable($('skipBtn'), 'Skip current song', 'Tap again to skip', () => queueAction('/api/skip'));
+  confirmable($('stopBtn'), 'Stop and hold queue', 'Tap again to stop', () => queueAction('/api/stop'));
+  $('resumeBtn').addEventListener('click', () => queueAction('/api/resume'));
+  confirmable($('clearBtn'), 'Clear queue', 'Tap again to clear all', () => queueAction('/api/queue/clear'));
+  confirmable($('rebootBtn'), 'Reboot', 'Tap again to reboot', () => sendPowerAction('reboot'));
+  confirmable($('shutdownBtn'), 'Shutdown', 'Tap again to shut down', () => sendPowerAction('shutdown'));
+  confirmable($('sleepBtn'), 'Sleep Screen', 'Tap again to sleep', enterSleep);
+
+</script>
+</body>
+</html>
