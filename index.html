@@ -593,7 +593,7 @@
       </div>
     </div>
 
-    <div class="panel" id="playlistPane" style="display:none">
+    <div class="panel" id="playlistPane" style="display:none" inert aria-hidden="true">
       <h2>Playlist Manager</h2>
       <div id="pmMsg" role="status" aria-live="polite"></div>
       <div class="pmSection">
@@ -1259,10 +1259,8 @@
     if (!adminSession) return;
     clearTimeout(idleTimer);
     resetConfirmations();
-    hidePanes();
-    $('modal').style.display = 'flex';
-    $('playlistPane').style.display = 'block';
-    activePane = 'playlistPane';
+    openModal();
+    showPane('playlistPane', 1);
     $('pmMsg').textContent = 'Loading playlists from FPP...';
     $('pmSaveBtn').disabled = true;
     startSessionTimer();
@@ -1396,7 +1394,7 @@
         secretPanelProgress = 0;
         managerAfterUnlock = true;
         pinScope = 'admin';
-        $('modal').style.display = 'flex';
+        openModal();
         showPinPane('Admin PIN to manage playlists');
       }
     } else {
