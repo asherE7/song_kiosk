@@ -45,6 +45,11 @@
       radial-gradient(ellipse at 50% 38%, rgba(83, 127, 86, .46) 0%, transparent 52%),
       linear-gradient(145deg, #19382a 0%, var(--forest) 76%);
     font-family: ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+    transition: opacity .24s ease, transform .24s ease;
+  }
+  body.splash-leaving {
+    opacity: 0;
+    transform: translateX(-10px);
   }
   body::before, body::after {
     position: absolute;
@@ -110,6 +115,7 @@
   @media (prefers-reduced-motion: reduce) {
     main { animation: none; }
     .spinner { animation: none; }
+    body { transition: none; }
   }
 </style>
 </head>
@@ -123,12 +129,18 @@
 </main>
 <script>
   const MIN_SPLASH_MS = 5000;
+  const SPLASH_EXIT_MS = 240;
   const splashStartedAt = performance.now();
   const readyImage = new Image();
   function checkServer() {
     readyImage.onload = () => {
       const remaining = Math.max(0, MIN_SPLASH_MS - (performance.now() - splashStartedAt));
-      setTimeout(() => location.replace('http://127.0.0.1:8080/'), remaining);
+      setTimeout(() => {
+        document.body.classList.add('splash-leaving');
+        const exitDelay = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          ? 0 : SPLASH_EXIT_MS;
+        setTimeout(() => location.replace('http://127.0.0.1:8080/'), exitDelay);
+      }, remaining);
     };
     readyImage.onerror = () => setTimeout(checkServer, 1200);
     readyImage.src = 'http://127.0.0.1:8080/startup-logo.png?check=' + Date.now();

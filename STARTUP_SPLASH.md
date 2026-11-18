@@ -7,7 +7,7 @@ This adds two layers to startup:
 - Set the desktop background to the Falcon Christmas logo. This covers the desktop during the delay before the graphical session starts Chromium.
 - Launch Chromium directly into a local full-screen splash page. The splash remains visible while the kiosk server starts, then automatically opens the existing PIN page.
 
-The splash is local and does not need network access; it checks the server through the Pi's loopback interface and remains visible for at least five seconds, even if the server responds immediately. The startup and admin PIN gates remain, but the PIN must now be configured in `/etc/songkiosk.env`. Failed playlist starts remain in the queue and are retried instead of being silently discarded.
+The splash is local and does not need network access; it checks the server through the Pi's loopback interface and remains visible for at least five seconds, even if the server responds immediately. Once the server is ready and the minimum display time has elapsed, the splash slides away before opening the PIN page; reduced-motion preferences skip that exit animation. The startup and admin PIN gates remain, but the PIN must now be configured in `/etc/songkiosk.env`. Failed playlist starts remain in the queue and are retried instead of being silently discarded.
 
 The Chromium launcher uses `--password-store=basic` to avoid an interactive desktop keyring-unlock prompt during unattended startup. Do not save passwords in Chromium on this kiosk; the basic store does not encrypt saved browser passwords.
 
