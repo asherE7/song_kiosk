@@ -49,7 +49,65 @@
   #keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   #keys button { min-height: 92px; font-size: 40px; background: #2b4a39;
     box-shadow: 0 4px 0 #17291f; }
-  #volNum { font-size: 80px; font-weight: 800; color: #ffd76a; margin: 4px 0 10px; }
+  #volNum { display: inline-block; font-size: 80px; font-weight: 800; color: #ffd76a; margin: 4px 0 10px; }
+  #volNum.volume-pulse { animation: volume-pulse .24s cubic-bezier(.2, .75, .25, 1); }
+  @keyframes volume-pulse {
+    0% { opacity: .7; transform: scale(.94); }
+    60% { opacity: 1; transform: scale(1.06); }
+    100% { opacity: 1; transform: scale(1); }
+  }
+  #sliderWrap { position: relative; height: 44px; margin: 24px 0; }
+  #sliderWrap::before, #sliderFill {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    height: 12px;
+    border-radius: 9px;
+    transform: translateY(-50%);
+  }
+  #sliderWrap::before {
+    width: 100%;
+    background: #d5dfd1;
+    content: "";
+  }
+  #sliderFill {
+    width: 0;
+    background: var(--forest-700);
+    transition: width .18s ease-out;
+  }
+  #sliderWrap input[type=range] {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+  #sliderWrap input[type=range]::-webkit-slider-runnable-track {
+    height: 12px;
+    background: transparent;
+  }
+  #sliderWrap input[type=range]::-webkit-slider-thumb {
+    transition: transform .16s ease, box-shadow .16s ease;
+  }
+  #sliderWrap input[type=range]:active::-webkit-slider-thumb {
+    transform: scale(1.1);
+    box-shadow: 0 3px 12px rgba(22, 43, 29, .42);
+  }
+  #sliderWrap input[type=range]::-moz-range-track {
+    height: 12px;
+    background: transparent;
+  }
+  #sliderWrap input[type=range]::-moz-range-progress { background: transparent; }
+  #sliderWrap input[type=range]::-moz-range-thumb {
+    transition: transform .16s ease, box-shadow .16s ease;
+  }
+  #sliderWrap input[type=range]:active::-moz-range-thumb {
+    transform: scale(1.1);
+    box-shadow: 0 3px 12px rgba(22, 43, 29, .42);
+  }
   #volRow { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
   #volRow button { font-size: 56px; min-height: 100px; }
   input[type=range] { -webkit-appearance: none; appearance: none; width: 100%;
@@ -485,7 +543,10 @@
     <div class="panel" id="volPane" style="display:none" inert aria-hidden="true">
       <h2>Volume</h2>
       <div id="volNum">--</div>
-      <input type="range" id="slider" min="0" max="100" step="5" value="50">
+      <div id="sliderWrap">
+        <div id="sliderFill" aria-hidden="true"></div>
+        <input type="range" id="slider" aria-label="Volume" min="0" max="100" step="5" value="50">
+      </div>
       <div id="volRow">
         <button id="volDown">&minus;</button>
         <button id="volUp">+</button>
@@ -916,11 +977,29 @@
     return Math.max(adminSession.min, Math.min(adminSession.max, v));
   }
 
-  function renderVol() {
-    $('volNum').textContent = curVol + '%';
+  function renderVol(animateValue = false) {
+    const volumeText = $('volNum');
+    const nextVolume = String(curVol);
+    const previousVolume = volumeText.dataset.volume;
+    volumeText.textContent = nextVolume + '%';
+    volumeText.dataset.volume = nextVolume;
     $('slider').value = curVol;
+    const range = adminSession.max - adminSession.min;
+    const progress = range === 0 ? 0 : (curVol - adminSession.min) / range * 100;
+    $('sliderFill').style.width = Math.max(0, Math.min(100, progress)) + '%';
     $('volDown').disabled = curVol <= adminSession.min;
     $('volUp').disabled = curVol >= adminSession.max;
+    if (animateValue && previousVolume !== undefined && previousVolume !== nextVolume) {
+      pulseVolumeValue();
+    }
+  }
+
+  function pulseVolumeValue() {
+    if (reducedMotion.matches) return;
+    const volumeText = $('volNum');
+    volumeText.classList.remove('volume-pulse');
+    void volumeText.offsetWidth;
+    volumeText.classList.add('volume-pulse');
   }
 
   function startSessionTimer() {
@@ -960,10 +1039,10 @@
     $('qCount').textContent = label;
   }
 
-  function setVol(v) {
+  function setVol(v, animateValue = true) {
     if (!adminSession) return;
     curVol = clampVol(v);
-    renderVol();
+    renderVol(animateValue);
     clearTimeout(sendTimer);
     sendTimer = setTimeout(sendVol, 250);
   }
@@ -1146,7 +1225,8 @@
   $('powerBackBtn').addEventListener('click', showMenu);
   $('volDown').addEventListener('click', () => setVol(curVol - adminSession.step));
   $('volUp').addEventListener('click', () => setVol(curVol + adminSession.step));
-  $('slider').addEventListener('input', (e) => setVol(parseInt(e.target.value, 10)));
+  $('slider').addEventListener('input', (e) => setVol(parseInt(e.target.value, 10), false));
+  $('slider').addEventListener('change', pulseVolumeValue);
   $('sleepScreen').addEventListener('click', () => {
     if (!wakePending) return;
     pinScope = 'admin';
