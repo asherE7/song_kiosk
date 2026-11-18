@@ -128,6 +128,15 @@
   .row3 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .hint { font-size: 18px; color: #9fd8b2; margin: 8px 0 0; }
   .menuActions { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .pmSection { margin-top: 16px; text-align: left; }
+  .pmSection h3 { margin: 0 0 8px; color: var(--forest-800); font-size: 19px; }
+  .pmList { display: grid; gap: 8px; max-height: 25vh; overflow-y: auto; }
+  .pm-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto;
+    align-items: center; gap: 6px; padding: 8px; border: 1px solid #e0e5d9;
+    border-radius: 12px; background: #f1f3eb; text-align: left; }
+  .pm-row span { min-width: 0; overflow-wrap: anywhere; }
+  .pm-empty { padding: 8px; color: #718576; font-size: 16px; }
+  #pmMsg { min-height: 24px; color: #a43e35; font-size: 16px; }
   #sleepScreen { position: fixed; inset: 0; display: none; background: #000; z-index: 19; }
 
   :root {
@@ -481,6 +490,8 @@
     #menuBtn { min-height: 50px; }
     .panel { padding: 18px; }
     .panel h2 { margin-bottom: 10px; }
+    .pmSection { margin-top: 10px; }
+    .pmList { max-height: 20vh; }
     #pinMsg { min-height: 24px; }
     #keys button { min-height: 56px; }
   }
@@ -581,6 +592,24 @@
         <button id="powerBackBtn" class="quiet">Back to Menu</button>
       </div>
     </div>
+
+    <div class="panel" id="playlistPane" style="display:none">
+      <h2>Playlist Manager</h2>
+      <div id="pmMsg" role="status" aria-live="polite"></div>
+      <div class="pmSection">
+        <h3>Home screen buttons</h3>
+        <div id="pmSelected" class="pmList"></div>
+      </div>
+      <div class="pmSection">
+        <h3>Available on FPP</h3>
+        <div id="pmAvailable" class="pmList"></div>
+      </div>
+      <div class="count" id="pmCount"></div>
+      <div class="row2">
+        <button id="pmSaveBtn" class="quiet">Save playlist buttons</button>
+        <button id="pmBackBtn" class="quiet">Close Manager</button>
+      </div>
+    </div>
   </div>
   <div id="sleepScreen" aria-label="Kiosk asleep" aria-hidden="true" inert></div>
 
@@ -591,7 +620,7 @@
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const visibilityIds = new WeakMap();
   const songAnimationIds = new WeakMap();
-  const paneIds = ['pinPane', 'menuPane', 'volPane', 'queuePane', 'powerPane'];
+  const paneIds = ['pinPane', 'menuPane', 'volPane', 'queuePane', 'powerPane', 'playlistPane'];
   const transitionDuration = 280;
   let toastTimer = null;
   let toastHideTimer = null;
@@ -796,6 +825,12 @@
       Array.from(grid.children).forEach((button) => {
         if (!nextSongs.has(button.dataset.playlist)) button.remove();
       });
+      if (!songs.length) {
+        const empty = document.createElement('div');
+        empty.className = 'pm-empty';
+        empty.textContent = 'No playlists are on the home screen';
+        grid.appendChild(empty);
+      }
       grid.scrollTop = scrollTop;
       renderedSongs = nextSongs;
       renderedSongsSignature = signature;
@@ -858,6 +893,7 @@
   let wakePending = false;
   let startupComplete = false;
   let kioskStarted = false;
+  let managerAfterUnlock = false;
 
   const keysEl = $('keys');
   ['1','2','3','4','5','6','7','8','9','Clear','0','Back'].forEach((k) => {
@@ -902,6 +938,7 @@
     clearTimeout(idleTimer);
     activePane = null;
     pin = '';
+    managerAfterUnlock = false;
     renderDots();
     $('kioskScreen').inert = true;
     const closing = transitionVisibility($('modal'), false, 'flex');
@@ -958,6 +995,9 @@
           });
           startSessionTimer();
           showToast('Kiosk awake', 'success');
+        } else if (managerAfterUnlock) {
+          managerAfterUnlock = false;
+          showPlaylistManager();
         } else {
           showMenu(1);
         }
@@ -1038,6 +1078,7 @@
     $('menuCount').textContent = label;
     $('count').textContent = label;
     $('qCount').textContent = label;
+    $('pmCount').textContent = label;
   }
 
   function setVol(v, animateValue = true) {
@@ -1147,6 +1188,133 @@
     showPane('powerPane', 1);
   }
 
+  let managerSelected = [];
+  let managerAvailable = [];
+
+  function renderPlaylistManager() {
+    const selectedEl = $('pmSelected');
+    const availableEl = $('pmAvailable');
+    selectedEl.textContent = '';
+    availableEl.textContent = '';
+    if (!managerSelected.length) {
+      const empty = document.createElement('div');
+      empty.className = 'pm-empty';
+      empty.textContent = 'No playlists selected';
+      selectedEl.appendChild(empty);
+    }
+    managerSelected.forEach((item, index) => {
+      const row = document.createElement('div');
+      row.className = 'pm-row';
+      const label = document.createElement('span');
+      label.textContent = item.title +
+        (managerAvailable.includes(item.playlist) ? '' : ' (not found on FPP)');
+      row.appendChild(label);
+      [['Up', index > 0], ['Down', index < managerSelected.length - 1], ['Remove', true]]
+        .forEach(([action, enabled]) => {
+          const button = document.createElement('button');
+          button.className = 'quiet small';
+          button.textContent = action;
+          button.disabled = !enabled;
+          button.addEventListener('click', () => {
+            if (action === 'Remove') managerSelected.splice(index, 1);
+            else {
+              const nextIndex = action === 'Up' ? index - 1 : index + 1;
+              const moved = managerSelected.splice(index, 1)[0];
+              managerSelected.splice(nextIndex, 0, moved);
+            }
+            renderPlaylistManager();
+          });
+          row.appendChild(button);
+        });
+      selectedEl.appendChild(row);
+    });
+
+    const selectedNames = new Set(managerSelected.map((item) => item.playlist));
+    const addable = managerAvailable.filter((name) => !selectedNames.has(name));
+    if (!addable.length) {
+      const empty = document.createElement('div');
+      empty.className = 'pm-empty';
+      empty.textContent = 'No additional FPP playlists';
+      availableEl.appendChild(empty);
+    }
+    addable.forEach((name) => {
+      const row = document.createElement('div');
+      row.className = 'pm-row';
+      const label = document.createElement('span');
+      label.textContent = name;
+      const button = document.createElement('button');
+      button.className = 'quiet small';
+      button.textContent = 'Add';
+      button.addEventListener('click', () => {
+        managerSelected.push({ playlist: name, title: name });
+        renderPlaylistManager();
+      });
+      row.appendChild(label);
+      row.appendChild(button);
+      availableEl.appendChild(row);
+    });
+  }
+
+  async function showPlaylistManager() {
+    if (!adminSession) return;
+    clearTimeout(idleTimer);
+    resetConfirmations();
+    hidePanes();
+    $('modal').style.display = 'flex';
+    $('playlistPane').style.display = 'block';
+    activePane = 'playlistPane';
+    $('pmMsg').textContent = 'Loading playlists from FPP...';
+    $('pmSaveBtn').disabled = true;
+    startSessionTimer();
+    try {
+      const r = await postJSON('/api/playlist-manager/list', { token: adminSession.token });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok || !Array.isArray(r.data.available) || !Array.isArray(r.data.selected)) {
+        $('pmMsg').textContent = r.data.message || 'Could not load playlists from FPP';
+        return;
+      }
+      managerAvailable = r.data.available;
+      managerSelected = r.data.selected;
+      $('pmMsg').textContent = '';
+      $('pmSaveBtn').disabled = false;
+      renderPlaylistManager();
+    } catch (e) {
+      $('pmMsg').textContent = 'Could not contact the kiosk server';
+    }
+  }
+
+  async function savePlaylistManager() {
+    if (!adminSession) return;
+    $('pmSaveBtn').disabled = true;
+    $('pmMsg').textContent = 'Saving playlist buttons...';
+    try {
+      const r = await postJSON('/api/playlist-manager/save', {
+        token: adminSession.token,
+        playlists: managerSelected.map((item) => item.playlist)
+      });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok) {
+        $('pmMsg').textContent = r.data.message || 'Could not save playlist buttons';
+        return;
+      }
+      managerSelected = r.data.selected;
+      managerAvailable = r.data.available;
+      $('pmMsg').textContent = r.data.message || 'Playlist buttons saved';
+      renderPlaylistManager();
+      loadSongs();
+    } catch (e) {
+      $('pmMsg').textContent = 'Could not contact the kiosk server';
+    } finally {
+      $('pmSaveBtn').disabled = false;
+    }
+  }
+
   async function sendPowerAction(action) {
     if (!adminSession) return;
     try {
@@ -1209,8 +1377,53 @@
   }
 
   /* ---------- wiring ---------- */
+  const secretPanelSequence = ['now', 'queue', 'queue', 'now'];
+  let secretPanelProgress = 0;
+  let secretPanelDeadline = 0;
+
+  function recordSecretPanelTap(panel) {
+    if (!startupComplete) return;
+    if ($('modal').style.display !== 'none' || $('sleepScreen').style.display === 'block') {
+      secretPanelProgress = 0;
+      return;
+    }
+    const now = Date.now();
+    if (secretPanelProgress && now > secretPanelDeadline) secretPanelProgress = 0;
+    if (panel === secretPanelSequence[secretPanelProgress]) {
+      if (secretPanelProgress === 0) secretPanelDeadline = now + 5000;
+      secretPanelProgress++;
+      if (secretPanelProgress === secretPanelSequence.length) {
+        secretPanelProgress = 0;
+        managerAfterUnlock = true;
+        pinScope = 'admin';
+        $('modal').style.display = 'flex';
+        showPinPane('Admin PIN to manage playlists');
+      }
+    } else {
+      secretPanelProgress = panel === secretPanelSequence[0] ? 1 : 0;
+      if (secretPanelProgress) secretPanelDeadline = now + 5000;
+    }
+  }
+
+  let lastPanelTouch = 0;
+  ['now', 'queue'].forEach((panel) => {
+    const element = $(panel);
+    element.addEventListener('touchend', () => {
+      lastPanelTouch = Date.now();
+      recordSecretPanelTap(panel);
+    }, { passive: true });
+    element.addEventListener('click', () => {
+      if (Date.now() - lastPanelTouch < 750) return;
+      recordSecretPanelTap(panel);
+    });
+  });
+  document.addEventListener('touchcancel', () => {
+    secretPanelProgress = 0;
+  }, { passive: true });
+
   $('menuBtn').addEventListener('click', () => {
     if (!startupComplete) return;
+    managerAfterUnlock = false;
     pinScope = 'admin';
     openModal();
     if (adminSession && Date.now() < adminSession.end) showMenu(1);
@@ -1220,6 +1433,8 @@
   $('menuVolBtn').addEventListener('click', () => showVolPane(fppVolume));
   $('menuQueueBtn').addEventListener('click', showQueuePane);
   $('menuPowerBtn').addEventListener('click', showPowerPane);
+  $('pmSaveBtn').addEventListener('click', savePlaylistManager);
+  $('pmBackBtn').addEventListener('click', () => lockNow('Playlist manager closed'));
   $('menuCloseBtn').addEventListener('click', () => lockNow('Admin menu locked'));
   $('lockBtn').addEventListener('click', showMenu);
   $('qDone').addEventListener('click', showMenu);
