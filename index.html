@@ -9,7 +9,9 @@
   html, body { margin: 0; height: 100%; background: #0b1d12; color: #fff;
     font-family: system-ui, "Segoe UI", Roboto, Arial, sans-serif; }
   body { display: flex; flex-direction: column; padding: 16px; gap: 14px; }
-  #kioskScreen { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 14px; }
+  #kioskScreen { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 14px;
+    transition: opacity .28s ease, transform .28s ease; }
+  #kioskScreen.is-startup-locked { opacity: 0; transform: translateY(12px); }
   h1 { margin: 0; text-align: center; font-size: 40px; color: #ffd76a; }
   #banner { display: none; background: #8a1c1c; padding: 10px; border-radius: 12px;
     text-align: center; font-size: 22px; }
@@ -194,6 +196,13 @@
     box-shadow: 0 5px 0 #1b3929, 0 12px 24px rgba(0, 0, 0, .16);
     font-size: clamp(23px, 3vw, 32px);
   }
+  #grid button.song-entering {
+    animation: song-slide-in .28s cubic-bezier(.2, .75, .25, 1) both;
+  }
+  @keyframes song-slide-in {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
   #grid button:hover:not(:disabled) { background: linear-gradient(145deg, #427853, #326344); }
   button.quiet {
     min-height: 62px;
@@ -281,6 +290,28 @@
     background: rgba(8, 20, 14, .78);
     backdrop-filter: blur(9px);
     -webkit-backdrop-filter: blur(9px);
+    transition: opacity .24s ease;
+  }
+  #modal.is-entering, #modal.is-leaving { opacity: 0; }
+  #modal.is-entering .panel, #modal.is-leaving .panel {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  #modal.is-leaving { pointer-events: none; }
+  .panel { transition: opacity .24s ease, transform .24s ease; }
+  .panel.pane-entering-forward {
+    animation: pane-slide-forward .24s cubic-bezier(.2, .75, .25, 1) both;
+  }
+  .panel.pane-entering-back {
+    animation: pane-slide-back .24s cubic-bezier(.2, .75, .25, 1) both;
+  }
+  @keyframes pane-slide-forward {
+    from { opacity: 0; transform: translateX(22px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  @keyframes pane-slide-back {
+    from { opacity: 0; transform: translateX(-22px); }
+    to { opacity: 1; transform: translateX(0); }
   }
   .panel {
     width: min(100%, 560px);
@@ -363,7 +394,17 @@
   .row3 button { min-height: 62px; font-size: 16px; }
   .hint { color: #6a806e; font-size: 15px; line-height: 1.45; }
   .menuActions { gap: 9px; }
-  #sleepScreen { background: #07120c; }
+  #sleepScreen {
+    background: #07120c;
+    opacity: 1;
+    transform: translateY(0);
+    transition: opacity .26s ease, transform .26s ease;
+  }
+  #sleepScreen.is-entering, #sleepScreen.is-leaving {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  #sleepScreen.is-leaving { pointer-events: none; }
 
   @media (orientation: landscape) and (min-width: 760px) {
     #grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -398,13 +439,18 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
-    #toast { animation: none; }
+    *, *::before, *::after {
+      scroll-behavior: auto !important;
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: .01ms !important;
+    }
+    #toast, #grid button.song-entering { animation: none; }
   }
 </style>
 </head>
 <body>
-  <main id="kioskScreen" inert>
+  <main id="kioskScreen" class="is-startup-locked" inert>
   <h1>Pick a Song</h1>
   <div id="banner" role="alert" aria-live="assertive"></div>
   <div id="now"><small>Now playing</small><span id="nowText">Nothing yet</span></div>
@@ -416,7 +462,7 @@
   </main>
   <div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <div id="modal" role="dialog" aria-modal="true" aria-label="Kiosk PIN">
+  <div id="modal" role="dialog" aria-modal="true" aria-label="Startup PIN">
     <div class="panel" id="pinPane">
       <h2 id="pinTitle">Startup PIN</h2>
       <div id="dots"><span></span><span></span><span></span><span></span><span></span><span></span></div>
@@ -425,7 +471,7 @@
       <div class="row2"><button id="pinCancel" class="quiet" style="display:none">Cancel</button></div>
     </div>
 
-    <div class="panel" id="menuPane" style="display:none">
+    <div class="panel" id="menuPane" style="display:none" inert aria-hidden="true">
       <h2>Menu</h2>
       <div class="menuActions">
         <button id="menuVolBtn" class="quiet">Volume</button>
@@ -436,7 +482,7 @@
       <div class="count" id="menuCount"></div>
     </div>
 
-    <div class="panel" id="volPane" style="display:none">
+    <div class="panel" id="volPane" style="display:none" inert aria-hidden="true">
       <h2>Volume</h2>
       <div id="volNum">--</div>
       <input type="range" id="slider" min="0" max="100" step="5" value="50">
@@ -448,7 +494,7 @@
       <div class="row2"><button id="lockBtn" class="quiet">Back to Menu</button></div>
     </div>
 
-    <div class="panel" id="queuePane" style="display:none">
+    <div class="panel" id="queuePane" style="display:none" inert aria-hidden="true">
       <h2>Manage Queue</h2>
       <div id="qNow"><small>Now playing</small><span id="qNowText">Nothing yet</span></div>
       <div class="row3">
@@ -463,7 +509,7 @@
       <div class="row2"><button id="qDone" class="quiet">Back to Menu</button></div>
     </div>
 
-    <div class="panel" id="powerPane" style="display:none">
+    <div class="panel" id="powerPane" style="display:none" inert aria-hidden="true">
       <h2>Power</h2>
       <p class="hint">Power actions affect the whole Pi. Tap a choice twice to confirm.</p>
       <div class="menuActions">
@@ -474,16 +520,163 @@
       </div>
     </div>
   </div>
-  <div id="sleepScreen" aria-label="Kiosk asleep"></div>
+  <div id="sleepScreen" aria-label="Kiosk asleep" aria-hidden="true" inert></div>
 
 <script>
   const $ = (id) => document.getElementById(id);
   const grid = $('grid');
   const toast = $('toast');
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const visibilityIds = new WeakMap();
+  const songAnimationIds = new WeakMap();
+  const paneIds = ['pinPane', 'menuPane', 'volPane', 'queuePane', 'powerPane'];
+  const transitionDuration = 280;
   let toastTimer = null;
   let toastHideTimer = null;
   let fppVolume = null;
   let lastState = null;
+  let renderedSongs = new Map();
+  let renderedSongsSignature = null;
+
+  function nextFrame(callback) {
+    let completed = false;
+    let fallback = null;
+    const run = () => {
+      if (completed) return;
+      completed = true;
+      clearTimeout(fallback);
+      callback();
+    };
+    requestAnimationFrame(run);
+    fallback = setTimeout(run, 40);
+  }
+
+  function transitionVisibility(element, visible, displayValue) {
+    if (visible) {
+      const alreadyVisible = getComputedStyle(element).display !== 'none';
+      if (alreadyVisible && !element.classList.contains('is-leaving')) {
+        element.inert = false;
+        element.setAttribute('aria-hidden', 'false');
+        return Promise.resolve();
+      }
+    } else if (getComputedStyle(element).display === 'none') {
+      element.inert = true;
+      element.setAttribute('aria-hidden', 'true');
+      return Promise.resolve();
+    }
+
+    const id = (visibilityIds.get(element) || 0) + 1;
+    visibilityIds.set(element, id);
+    if (visible) {
+      element.style.display = displayValue;
+      element.inert = false;
+      element.setAttribute('aria-hidden', 'false');
+      element.classList.remove('is-leaving');
+      element.classList.add('is-entering');
+      void element.offsetWidth;
+    } else {
+      element.inert = true;
+      element.setAttribute('aria-hidden', 'true');
+      element.classList.remove('is-entering');
+      element.classList.add('is-leaving');
+    }
+
+    if (reducedMotion.matches) {
+      element.classList.remove('is-entering', 'is-leaving');
+      if (!visible) element.style.display = 'none';
+      return Promise.resolve();
+    }
+
+    return new Promise((resolve) => {
+      let finished = false;
+      const finish = (event) => {
+        if (event && event.target !== element) return;
+        if (finished) return;
+        finished = true;
+        element.removeEventListener('transitionend', finish);
+        clearTimeout(timer);
+        if (visibilityIds.get(element) === id) {
+          element.classList.remove('is-entering', 'is-leaving');
+          if (!visible) element.style.display = 'none';
+        }
+        resolve();
+      };
+      const timer = setTimeout(() => finish(), transitionDuration + 80);
+      element.addEventListener('transitionend', finish);
+      if (visible) {
+        nextFrame(() => {
+          if (visibilityIds.get(element) === id) element.classList.remove('is-entering');
+        });
+      }
+    });
+  }
+
+  function focusPaneControl(pane) {
+    const control = Array.from(pane.querySelectorAll('button:not(:disabled), input:not(:disabled)'))
+      .find((element) => element.getClientRects().length > 0);
+    if (control) control.focus({ preventScroll: true });
+  }
+
+  function showPane(id, direction) {
+    const target = $(id);
+    const changed = activePane !== id;
+    paneIds.forEach((paneId) => {
+      const pane = $(paneId);
+      if (pane === target) return;
+      pane.style.display = 'none';
+      pane.inert = true;
+      pane.setAttribute('aria-hidden', 'true');
+      pane.classList.remove('pane-entering-forward', 'pane-entering-back');
+    });
+
+    target.style.display = 'block';
+    target.inert = false;
+    target.setAttribute('aria-hidden', 'false');
+    activePane = id;
+    const heading = target.querySelector('h2');
+    if (heading) $('modal').setAttribute('aria-label', heading.textContent.trim());
+
+    target.classList.remove('pane-entering-forward', 'pane-entering-back');
+    if (changed && direction && !reducedMotion.matches) {
+      const animationClass = direction > 0 ? 'pane-entering-forward' : 'pane-entering-back';
+      void target.offsetWidth;
+      target.classList.add(animationClass);
+      const animationId = (visibilityIds.get(target) || 0) + 1;
+      visibilityIds.set(target, animationId);
+      const finish = (event) => {
+        if (event && event.target !== target) return;
+        target.removeEventListener('animationend', finish);
+        if (visibilityIds.get(target) === animationId) {
+          target.classList.remove('pane-entering-forward', 'pane-entering-back');
+        }
+      };
+      target.addEventListener('animationend', finish);
+      setTimeout(finish, transitionDuration + 80);
+    }
+    focusPaneControl(target);
+  }
+
+  function openModal() {
+    $('kioskScreen').inert = true;
+    transitionVisibility($('modal'), true, 'flex');
+  }
+
+  function animateSongEntry(button, index) {
+    if (reducedMotion.matches) return;
+    button.classList.remove('song-entering');
+    void button.offsetWidth;
+    button.style.animationDelay = Math.min(index, 8) * 35 + 'ms';
+    button.classList.add('song-entering');
+    const id = (songAnimationIds.get(button) || 0) + 1;
+    songAnimationIds.set(button, id);
+    const finish = (event) => {
+      if (event && event.animationName !== 'song-slide-in') return;
+      button.removeEventListener('animationend', finish);
+      if (songAnimationIds.get(button) === id) button.classList.remove('song-entering');
+    };
+    button.addEventListener('animationend', finish);
+    setTimeout(finish, 700);
+  }
 
   function showToast(msg, type = 'info') {
     clearTimeout(toastTimer);
@@ -512,12 +705,43 @@
   async function loadSongs() {
     try {
       const songs = await (await fetch('/api/songs')).json();
-      grid.textContent = '';
-      for (const s of songs) {
-        const b = document.createElement('button');
-        b.textContent = s.title;
-        b.addEventListener('click', () => requestSong(s, b));
-        grid.appendChild(b);
+      if (!Array.isArray(songs)) throw new Error('Song list response was not an array');
+      const signature = JSON.stringify(songs.map((song) => [song.playlist, song.title]));
+      if (signature === renderedSongsSignature) return;
+
+      const nextSongs = new Map();
+      const focusedButton = grid.contains(document.activeElement) ? document.activeElement : null;
+      const focusedPlaylist = focusedButton ? focusedButton.dataset.playlist : null;
+      const focusedIndex = focusedButton ? Array.prototype.indexOf.call(grid.children, focusedButton) : -1;
+      const scrollTop = grid.scrollTop;
+      let cursor = grid.firstElementChild;
+      songs.forEach((song, index) => {
+        let entry = renderedSongs.get(song.playlist);
+        let changed = false;
+        if (!entry || entry.title !== song.title) {
+          const button = entry ? entry.button : document.createElement('button');
+          button.textContent = song.title;
+          button.dataset.playlist = song.playlist;
+          if (!entry) button.addEventListener('click', () => requestSong(song, button));
+          entry = { title: song.title, button: button };
+          changed = true;
+        }
+        if (changed) animateSongEntry(entry.button, index);
+        nextSongs.set(song.playlist, entry);
+        if (entry.button !== cursor) grid.insertBefore(entry.button, cursor);
+        cursor = entry.button.nextElementSibling;
+      });
+      Array.from(grid.children).forEach((button) => {
+        if (!nextSongs.has(button.dataset.playlist)) button.remove();
+      });
+      grid.scrollTop = scrollTop;
+      renderedSongs = nextSongs;
+      renderedSongsSignature = signature;
+      if (focusedButton) {
+        const restore = focusedPlaylist && nextSongs.has(focusedPlaylist)
+          ? nextSongs.get(focusedPlaylist).button
+          : grid.children[Math.min(focusedIndex, grid.children.length - 1)];
+        if (restore) restore.focus({ preventScroll: true });
       }
     } catch (e) {
       setTimeout(loadSongs, 2000);
@@ -568,7 +792,7 @@
   let idleTimer = null;
   let sessionTimer = null;
   let adminSession = null;
-  let activePane = null;
+  let activePane = 'pinPane';
   let wakePending = false;
   let startupComplete = false;
   let kioskStarted = false;
@@ -592,11 +816,13 @@
   }
 
   function hidePanes() {
-    $('pinPane').style.display = 'none';
-    $('menuPane').style.display = 'none';
-    $('volPane').style.display = 'none';
-    $('queuePane').style.display = 'none';
-    $('powerPane').style.display = 'none';
+    paneIds.forEach((id) => {
+      const pane = $(id);
+      pane.style.display = 'none';
+      pane.inert = true;
+      pane.setAttribute('aria-hidden', 'true');
+      pane.classList.remove('pane-entering-forward', 'pane-entering-back');
+    });
   }
 
   function showPinPane(msg) {
@@ -605,18 +831,27 @@
     $('pinTitle').textContent = startupComplete ? 'Admin PIN' : 'Startup PIN';
     $('pinCancel').style.display = startupComplete ? '' : 'none';
     $('pinMsg').textContent = msg || '';
-    hidePanes();
-    $('pinPane').style.display = 'block';
+    showPane('pinPane', -1);
     resetIdle();
   }
 
   function closeModal() {
-    if (!startupComplete) return;
+    if (!startupComplete) return Promise.resolve();
     clearTimeout(idleTimer);
-    $('modal').style.display = 'none';
     activePane = null;
     pin = '';
     renderDots();
+    $('kioskScreen').inert = true;
+    const closing = transitionVisibility($('modal'), false, 'flex');
+    closing.then(() => {
+      if ($('modal').style.display !== 'none') return;
+      hidePanes();
+      if (!wakePending && startupComplete) {
+        $('kioskScreen').inert = false;
+        $('menuBtn').focus({ preventScroll: true });
+      }
+    });
+    return closing;
   }
 
   function pressKey(k) {
@@ -640,7 +875,6 @@
       if (r.data.ok && scope === 'startup' && r.data.scope === 'startup') {
         startupComplete = true;
         pinScope = 'admin';
-        $('kioskScreen').inert = false;
         closeModal();
         startKiosk();
       } else if (r.data.ok && scope === 'admin' &&
@@ -653,13 +887,17 @@
           min: min, max: max, step: step
         };
         if (wakePending) {
-          wakePending = false;
-          $('sleepScreen').style.display = 'none';
-          closeModal();
+          const sleepExit = transitionVisibility($('sleepScreen'), false, 'block');
+          const modalExit = closeModal();
+          Promise.all([sleepExit, modalExit]).then(() => {
+            wakePending = false;
+            $('kioskScreen').inert = false;
+            $('menuBtn').focus({ preventScroll: true });
+          });
           startSessionTimer();
           showToast('Kiosk awake', 'success');
         } else {
-          showMenu();
+          showMenu(1);
         }
       } else {
         showPinPane(r.data.ok ? 'Invalid server response' : (r.data.message || 'Wrong PIN'));
@@ -691,14 +929,12 @@
     tickAdmin();
   }
 
-  function showMenu() {
+  function showMenu(direction = -1) {
     if (!adminSession) return;
     resetConfirmations();
     clearTimeout(idleTimer);
-    hidePanes();
-    $('modal').style.display = 'flex';
-    $('menuPane').style.display = 'block';
-    activePane = 'menuPane';
+    openModal();
+    showPane('menuPane', direction);
     startSessionTimer();
   }
 
@@ -709,9 +945,7 @@
     s.min = adminSession.min; s.max = adminSession.max; s.step = adminSession.step;
     curVol = clampVol(typeof v === 'number' ? v : Math.round((adminSession.min + adminSession.max) / 2));
     renderVol();
-    hidePanes();
-    $('volPane').style.display = 'block';
-    activePane = 'volPane';
+    showPane('volPane', 1);
     startSessionTimer();
   }
 
@@ -764,11 +998,9 @@
   function showQueuePane() {
     if (!adminSession) return;
     clearTimeout(idleTimer);
-    hidePanes();
-    $('queuePane').style.display = 'block';
-    activePane = 'queuePane';
     qTick();
     renderQueue(true);
+    showPane('queuePane', 1);
   }
 
   function qTick() {
@@ -832,9 +1064,7 @@
 
   function showPowerPane() {
     if (!adminSession) return;
-    hidePanes();
-    $('powerPane').style.display = 'block';
-    activePane = 'powerPane';
+    showPane('powerPane', 1);
   }
 
   async function sendPowerAction(action) {
@@ -854,14 +1084,17 @@
   }
 
   function enterSleep() {
-    lockNow(null);
     wakePending = true;
-    $('sleepScreen').style.display = 'block';
+    $('kioskScreen').inert = true;
+    lockNow(null);
+    transitionVisibility($('sleepScreen'), true, 'block');
   }
 
   function startKiosk() {
     if (kioskStarted) return;
     kioskStarted = true;
+    if (reducedMotion.matches) $('kioskScreen').classList.remove('is-startup-locked');
+    else nextFrame(() => $('kioskScreen').classList.remove('is-startup-locked'));
     loadSongs();
     refresh();
     setInterval(refresh, 2000);
@@ -899,8 +1132,8 @@
   $('menuBtn').addEventListener('click', () => {
     if (!startupComplete) return;
     pinScope = 'admin';
-    $('modal').style.display = 'flex';
-    if (adminSession && Date.now() < adminSession.end) showMenu();
+    openModal();
+    if (adminSession && Date.now() < adminSession.end) showMenu(1);
     else showPinPane('');
   });
   $('pinCancel').addEventListener('click', closeModal);
@@ -917,8 +1150,25 @@
   $('sleepScreen').addEventListener('click', () => {
     if (!wakePending) return;
     pinScope = 'admin';
-    $('modal').style.display = 'flex';
+    openModal();
     showPinPane('Enter admin PIN to wake');
+  });
+  $('modal').addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab' || !activePane) return;
+    const controls = Array.from($(activePane).querySelectorAll('button:not(:disabled), input:not(:disabled)'))
+      .filter((element) => element.getClientRects().length > 0);
+    if (!controls.length) {
+      event.preventDefault();
+      return;
+    }
+    const activeIndex = controls.indexOf(document.activeElement);
+    if (event.shiftKey && activeIndex <= 0) {
+      event.preventDefault();
+      controls[controls.length - 1].focus({ preventScroll: true });
+    } else if (!event.shiftKey && (activeIndex < 0 || activeIndex === controls.length - 1)) {
+      event.preventDefault();
+      controls[0].focus({ preventScroll: true });
+    }
   });
   confirmable($('skipBtn'), 'Skip current song', 'Tap again to skip', () => queueAction('/api/skip'));
   confirmable($('stopBtn'), 'Stop and hold queue', 'Tap again to stop', () => queueAction('/api/stop'));
@@ -927,6 +1177,8 @@
   confirmable($('rebootBtn'), 'Reboot', 'Tap again to reboot', () => sendPowerAction('reboot'));
   confirmable($('shutdownBtn'), 'Shutdown', 'Tap again to shut down', () => sendPowerAction('shutdown'));
   confirmable($('sleepBtn'), 'Sleep Screen', 'Tap again to sleep', enterSleep);
+
+  focusPaneControl($('pinPane'));
 
 </script>
 </body>
