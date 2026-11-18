@@ -61,12 +61,22 @@ Do **not** transfer `.venv`, `__pycache__`, `/etc/songkiosk.env`, or the whole p
 See [WINSCP_GUIDE.md](WINSCP_GUIDE.md) for connecting to the Pi. After direct upload, fix ownership and launcher permissions:
 
 ```sh
+sudo chown kiosk:kiosk /home/kiosk/songkiosk
+sudo chmod u+rwx /home/kiosk/songkiosk
 sudo chown kiosk:kiosk /home/kiosk/songkiosk/server.py \
   /home/kiosk/songkiosk/index.html \
   /home/kiosk/songkiosk/startup.html \
   /home/kiosk/songkiosk/kiosk-start.sh \
   '/home/kiosk/songkiosk/Site Logo Transparent 4.png'
 sudo chmod +x /home/kiosk/songkiosk/kiosk-start.sh
+```
+
+The server creates `/home/kiosk/songkiosk/playlist_config.json` on first start using the current five playlists. The `kiosk` service account needs write permission to the project directory so it can save playlist changes. If this file already exists, preserve it during updates and ensure it is owned by `kiosk`:
+
+```sh
+if [ -f /home/kiosk/songkiosk/playlist_config.json ]; then
+  sudo chown kiosk:kiosk /home/kiosk/songkiosk/playlist_config.json
+fi
 ```
 
 If WinSCP cannot write to `/home/kiosk/songkiosk/`, upload the files to a staging folder such as `~/songkiosk-upload`, then copy them into `/home/kiosk/songkiosk/` with `sudo cp` before applying the ownership and permission commands above.
@@ -132,15 +142,16 @@ On the Pi's touchscreen, verify:
 3. Duplicate songs and a full queue are rejected with a message.
 4. If FPP is temporarily unavailable, the status banner appears. If a playlist start fails, the song stays queued and the server retries after a delay.
 5. Admin unlock, volume, queue controls, and screen sleep work as expected.
-6. Reboot/shutdown controls are available only after completing the separate setup in [POWER_SETUP.md](POWER_SETUP.md). Do not test these controls unless you intend to power-cycle the Pi.
+6. Open Playlist Manager by tapping the Now playing panel, then Up next twice, then Now playing again, all within five seconds. Enter the admin PIN, then add/remove/reorder playlists and save. Confirm the home-screen buttons update and the arrangement remains after restarting the service.
+7. Reboot/shutdown controls are available only after completing the separate setup in [POWER_SETUP.md](POWER_SETUP.md). Do not test these controls unless you intend to power-cycle the Pi.
 
-The queue and PIN lockout/session state are in memory. A service restart clears queued songs and active admin tokens. The kiosk is intentionally not accessible from phones or other LAN computers. FPP authentication currently uses HTTP Basic Auth over HTTP, so only use it on a trusted/isolated local network.
+The playlist button selection and order are stored in `playlist_config.json`; do not overwrite this file when updating the kiosk. The queue and PIN lockout/session state are in memory. A service restart clears queued songs and active admin tokens. The kiosk is intentionally not accessible from phones or other LAN computers. FPP authentication currently uses HTTP Basic Auth over HTTP, so only use it on a trusted/isolated local network.
 
 ## Updating an existing installation
 
 1. Keep the existing protected `/etc/songkiosk.env`; do not overwrite it with a project copy.
 2. Run the tests on the development machine.
-3. Transfer and overwrite `server.py`, `index.html`, `startup.html`, `kiosk-start.sh`, and the logo.
+3. Transfer and overwrite `server.py`, `index.html`, `startup.html`, `kiosk-start.sh`, and the logo. Preserve the existing `playlist_config.json`; it contains the selected home-screen playlists and their order.
 4. Reapply executable permission to `kiosk-start.sh` if necessary.
 5. Restart `songkiosk.service`, check its status and logs, then complete the smoke test above.
 6. Install the service unit and run `daemon-reload` only if `songkiosk.service` itself changed.
