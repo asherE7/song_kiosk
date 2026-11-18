@@ -1,5 +1,7 @@
 import http.client
 import json
+import os
+import tempfile
 import threading
 import time
 import unittest
@@ -92,6 +94,13 @@ class HttpRequestTests(unittest.TestCase):
     def setUp(self):
         kiosk.ADMIN_PIN = "573924"
         kiosk.MAX_QUEUE = 1
+        self.original_playlist_items = kiosk.current_playlist_items()
+        self.config_directory = tempfile.TemporaryDirectory()
+        self.config_path_patcher = patch.object(
+            kiosk, "PLAYLIST_CONFIG_PATH",
+            os.path.join(self.config_directory.name, "playlists.json"))
+        self.config_path_patcher.start()
+        kiosk.load_playlist_config()
         with kiosk.lock:
             kiosk.queue.clear()
             kiosk.flags["paused"] = False
@@ -108,6 +117,9 @@ class HttpRequestTests(unittest.TestCase):
         with kiosk.lock:
             kiosk.queue.clear()
         kiosk.MAX_QUEUE = 8
+        kiosk.apply_playlist_items(self.original_playlist_items)
+        self.config_path_patcher.stop()
+        self.config_directory.cleanup()
 
     def post(self, path, body, content_type="application/json"):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
@@ -117,6 +129,11 @@ class HttpRequestTests(unittest.TestCase):
         result = response.status, response.read()
         connection.close()
         return result
+
+    def manager_token(self):
+        response, status = kiosk.try_unlock("573924", "admin")
+        self.assertEqual(status, 200)
+        return response["token"]
 
     def test_rejects_malformed_json(self):
         status, body = self.post("/api/request", b"{not json")
@@ -161,6 +178,64 @@ class HttpRequestTests(unittest.TestCase):
         self.assertEqual(response.getheader("X-Frame-Options"), "DENY")
         response.read()
         connection.close()
+
+    def test_playlist_manager_requires_admin_token(self):
+        status, body = self.post("/api/playlist-manager/list", {})
+        self.assertEqual(status, 403)
+        self.assertIn(b"Locked", body)
+
+    def test_playlist_manager_loads_fpp_names(self):
+        with patch.object(kiosk, "fpp_request", return_value='["song_1", "extra_show"]') as request:
+            status, body = self.post(
+                "/api/playlist-manager/list", {"token": self.manager_token()})
+
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["available"], ["song_1", "extra_show"])
+        self.assertEqual(data["selected"], kiosk.SONGS)
+        request.assert_called_once_with("/api/playlists")
+
+    def test_playlist_manager_saves_order_and_preserves_titles(self):
+        token = self.manager_token()
+        with patch.object(kiosk, "fpp_request", return_value='["song_1", "extra_show"]'):
+            status, body = self.post("/api/playlist-manager/save", {
+                "token": token,
+                "playlists": ["extra_show", "song_1"],
+            })
+
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["selected"], [
+            {"playlist": "extra_show", "title": "extra_show"},
+            {"playlist": "song_1", "title": "Emmanuel"},
+        ])
+        self.assertEqual(kiosk.current_playlist_items(), data["selected"])
+        with open(kiosk.PLAYLIST_CONFIG_PATH, encoding="utf-8") as config_file:
+            self.assertEqual(json.load(config_file), data["selected"])
+        kiosk.apply_playlist_items(kiosk.SONGS)
+        self.assertEqual(kiosk.load_playlist_config(), data["selected"])
+
+    def test_playlist_manager_rejects_unknown_and_duplicate_names(self):
+        token = self.manager_token()
+        with patch.object(kiosk, "fpp_request", return_value='["song_1"]'):
+            status, body = self.post("/api/playlist-manager/save", {
+                "token": token, "playlists": ["unknown"],
+            })
+            self.assertEqual(status, 400)
+            self.assertIn(b"not available", body)
+            status, body = self.post("/api/playlist-manager/save", {
+                "token": token, "playlists": ["song_1", "song_1"],
+            })
+        self.assertEqual(status, 400)
+        self.assertIn(b"unique", body)
+
+    def test_playlist_manager_reports_fpp_errors(self):
+        with patch.object(kiosk, "fpp_request", return_value="not json"):
+            status, body = self.post(
+                "/api/playlist-manager/list", {"token": self.manager_token()})
+
+        self.assertEqual(status, 502)
+        self.assertIn(b"Could not load playlists from FPP", body)
 
 
 if __name__ == "__main__":

@@ -47,6 +47,8 @@ SONGS = [
 
 POLL_SECONDS = 1.5
 HERE = Path(__file__).resolve().parent
+PLAYLIST_CONFIG_PATH = HERE / "playlist_config.json"
+playlist_items = [dict(song) for song in SONGS]
 TITLES = {s["playlist"]: s["title"] for s in SONGS}
 
 lock = threading.Lock()
@@ -56,6 +58,88 @@ latest = {"ok": False, "status": "unknown", "playlist": None, "volume": None,
 tokens = {}          # unlock token -> (time it expires, scope)
 pin_state = {"fails": 0, "locked_until": 0.0}
 flags = {"paused": False}   # True while the queue is on hold
+
+
+def normalize_playlist_items(items):
+    if not isinstance(items, list):
+        raise ValueError("Playlist configuration must be a list.")
+    normalized = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Each playlist configuration item must be an object.")
+        name = item.get("playlist")
+        title = item.get("title")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Each playlist must have a non-empty name.")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("Each playlist must have a non-empty title.")
+        if name in seen:
+            raise ValueError("Playlist names must be unique.")
+        seen.add(name)
+        normalized.append({"title": title, "playlist": name})
+    return normalized
+
+
+def write_playlist_config(items, path=None):
+    path = Path(path) if path is not None else Path(PLAYLIST_CONFIG_PATH)
+    temp_path = path.with_name(path.name + ".tmp")
+    try:
+        with temp_path.open("w", encoding="utf-8") as config_file:
+            json.dump(items, config_file, ensure_ascii=False, indent=2)
+            config_file.write("\n")
+        os.replace(str(temp_path), str(path))
+    except OSError:
+        try:
+            temp_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def apply_playlist_items(items):
+    global playlist_items, TITLES
+    with lock:
+        playlist_items = [dict(item) for item in items]
+        TITLES = {item["playlist"]: item["title"] for item in playlist_items}
+
+
+def load_playlist_config(path=None):
+    path = Path(path) if path is not None else Path(PLAYLIST_CONFIG_PATH)
+    try:
+        contents = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        items = normalize_playlist_items(SONGS)
+        write_playlist_config(items, path)
+    else:
+        try:
+            items = normalize_playlist_items(json.loads(contents))
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValueError("Invalid playlist configuration at %s: %s" % (path, exc)) from exc
+    apply_playlist_items(items)
+    return [dict(item) for item in items]
+
+
+def current_playlist_items():
+    with lock:
+        return [dict(item) for item in playlist_items]
+
+
+def parse_fpp_playlist_names(response):
+    try:
+        names = json.loads(response)
+    except json.JSONDecodeError as exc:
+        raise ValueError("FPP returned invalid playlist JSON.") from exc
+    if not isinstance(names, list) or any(
+            not isinstance(name, str) or not name.strip() for name in names):
+        raise ValueError("FPP returned an unexpected playlist list.")
+    if len(set(names)) != len(names):
+        raise ValueError("FPP returned duplicate playlist names.")
+    return names
+
+
+def get_fpp_playlist_names():
+    return parse_fpp_playlist_names(fpp_request("/api/playlists"))
 
 
 def check_config():
@@ -364,7 +448,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif self.path == "/api/songs":
-            self.send_json(SONGS)
+            self.send_json(current_playlist_items())
         elif self.path == "/api/state":
             with lock:
                 st = dict(latest)
@@ -400,6 +484,10 @@ class Handler(BaseHTTPRequestHandler):
                 with lock:
                     tokens.pop(token, None)
             self.send_json({"ok": True})
+        elif path == "/api/playlist-manager/list":
+            self.handle_playlist_manager(data, "list")
+        elif path == "/api/playlist-manager/save":
+            self.handle_playlist_manager(data, "save")
         elif path == "/api/volume":
             self.handle_volume(data)
         elif path in ("/api/queue/remove", "/api/queue/clear", "/api/skip",
@@ -409,6 +497,60 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_power(data, path.rsplit("/", 1)[-1])
         else:
             self.send_error(404)
+
+    def handle_playlist_manager(self, data, action):
+        if not token_ok(data.get("token"), "admin"):
+            self.send_json({"ok": False, "locked": True, "message": "Locked"}, 403)
+            return
+        if action == "list":
+            try:
+                available = get_fpp_playlist_names()
+            except (OSError, ValueError, TimeoutError) as exc:
+                print("Playlist list error:", exc, flush=True)
+                self.send_json({"ok": False, "message": "Could not load playlists from FPP"}, 502)
+                return
+            self.send_json({
+                "ok": True,
+                "available": available,
+                "selected": current_playlist_items(),
+            })
+            return
+
+        requested = data.get("playlists")
+        if not isinstance(requested, list) or any(not isinstance(name, str) for name in requested):
+            self.send_json({"ok": False, "message": "Playlists must be a list of names"}, 400)
+            return
+        if len(set(requested)) != len(requested):
+            self.send_json({"ok": False, "message": "Playlist names must be unique"}, 400)
+            return
+        try:
+            available = set(get_fpp_playlist_names())
+        except (OSError, ValueError, TimeoutError) as exc:
+            print("Playlist validation error:", exc, flush=True)
+            self.send_json({"ok": False, "message": "Could not verify playlists with FPP"}, 502)
+            return
+
+        existing = current_playlist_items()
+        existing_names = {item["playlist"] for item in existing}
+        if any(name not in available and name not in existing_names for name in requested):
+            self.send_json({"ok": False, "message": "One or more playlists are not available in FPP"}, 400)
+            return
+        existing_titles = {item["playlist"]: item["title"] for item in existing}
+        items = [{"playlist": name, "title": existing_titles.get(name, name)}
+                 for name in requested]
+        try:
+            write_playlist_config(items)
+        except OSError as exc:
+            print("Playlist configuration save error:", exc, flush=True)
+            self.send_json({"ok": False, "message": "Could not save playlist configuration"}, 500)
+            return
+        apply_playlist_items(items)
+        self.send_json({
+            "ok": True,
+            "selected": items,
+            "available": sorted(available),
+            "message": "Playlist buttons saved",
+        })
 
     def handle_request(self, data):
         name = data.get("playlist")
@@ -559,6 +701,10 @@ class KioskHTTPServer(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     check_config()
+    try:
+        load_playlist_config()
+    except (OSError, ValueError) as exc:
+        raise SystemExit("Playlist configuration error: %s" % exc)
     threading.Thread(target=worker, daemon=True).start()
     print("Song kiosk listening on %s:%d" % (HOST, PORT), flush=True)
     KioskHTTPServer((HOST, PORT), Handler).serve_forever()
