@@ -297,6 +297,31 @@
     overflow-wrap: anywhere;
   }
   #queue small { margin-bottom: 2px; }
+  #queue > summary { cursor: pointer; }
+  #queue > summary::marker { color: var(--amber-400); }
+  #queue > summary:focus-visible {
+    outline: 3px solid var(--amber-400);
+    outline-offset: 4px;
+    border-radius: 4px;
+  }
+  #queue[open] > summary {
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgba(205, 222, 198, .18);
+  }
+  #queueList {
+    display: grid;
+    gap: 6px;
+    max-height: 28vh;
+    overflow-y: auto;
+    margin: 10px 0 0;
+    padding-left: 32px;
+  }
+  #queueList li {
+    padding: 7px 10px;
+    border-radius: 10px;
+    background: rgba(11, 29, 18, .42);
+  }
+  #queueEmpty { margin: 10px 0 0; color: var(--sage-500); }
   #admin { display: flex; justify-content: center; }
   #menuBtn { width: min(100%, 260px); }
   #toast {
@@ -525,7 +550,11 @@
   <div id="banner" role="alert" aria-live="assertive"></div>
   <div id="now"><small>Now playing</small><span id="nowText">Nothing yet</span></div>
   <div id="grid"></div>
-  <div id="queue"><small>Up next</small><span id="queueText">Queue is empty</span></div>
+  <details id="queue">
+    <summary><small>Up next</small><span id="queueText">Queue is empty</span></summary>
+    <ol id="queueList" aria-label="All songs in the queue"></ol>
+    <p id="queueEmpty" hidden>Queue is empty</p>
+  </details>
   <div id="admin">
     <button id="menuBtn" class="quiet">Menu</button>
   </div>
@@ -872,9 +901,17 @@
         banner.style.display = 'none';
       }
       $('nowText').textContent = st.playing || (st.paused ? 'On hold' : 'Nothing yet');
-      const qt = st.queue.length
-        ? st.queue.map((t, i) => (i + 1) + '. ' + t).join('   ') : 'Queue is empty';
-      $('queueText').textContent = (st.paused ? 'ON HOLD. ' : '') + qt;
+      const queuedSongs = st.queue || [];
+      $('queueText').textContent = (st.paused ? 'ON HOLD. ' : '') +
+        (queuedSongs[0] || 'Queue is empty');
+      const queueList = $('queueList');
+      queueList.textContent = '';
+      queuedSongs.forEach((title) => {
+        const item = document.createElement('li');
+        item.textContent = title;
+        queueList.appendChild(item);
+      });
+      $('queueEmpty').hidden = queuedSongs.length > 0;
       if (typeof st.volume === 'number') fppVolume = st.volume;
       if (adminSession && activePane === 'queuePane') renderQueue(false);
     } catch (e) {
