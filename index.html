@@ -128,6 +128,28 @@
   .row3 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .hint { font-size: 18px; color: #9fd8b2; margin: 8px 0 0; }
   .menuActions { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .settingsGrid { display: grid; grid-template-columns: 1fr; gap: 10px; text-align: left; }
+  .settingsSubhead { margin: 18px 0 8px; color: var(--amber-400); font-size: 22px; text-align: left; }
+  .formField { display: grid; gap: 5px; color: #c5d5c4; font-size: 16px; font-weight: 650; }
+  .formField input {
+    min-width: 0;
+    min-height: 52px;
+    padding: 8px 12px;
+    border: 1px solid rgba(226, 236, 218, .2);
+    border-radius: 12px;
+    background: #0b1d12;
+    color: #fff;
+    font: inherit;
+    font-size: 20px;
+    user-select: text;
+  }
+  .checkField { display: flex; align-items: center; gap: 10px; color: #c5d5c4;
+    font-size: 16px; font-weight: 650; text-align: left; }
+  .checkField input { width: 26px; height: 26px; min-height: 26px; accent-color: var(--amber-400); }
+  .formMsg { min-height: 24px; color: #ffb4b4; font-size: 16px; }
+  .formMsg:empty { display: none; }
+  .formMsg.success { color: #9fd8b2; }
+  #pinChangePane input { text-align: center; letter-spacing: .3em; }
   .pmSection { margin-top: 16px; text-align: left; }
   .pmSection h3 { margin: 0 0 8px; color: var(--forest-800); font-size: 19px; }
   .pmList { display: grid; gap: 8px; max-height: 25vh; overflow-y: auto; }
@@ -717,10 +739,84 @@
       <div class="menuActions">
         <button id="menuVolBtn" class="quiet">Volume</button>
         <button id="menuQueueBtn" class="quiet">Manage Queue</button>
+        <button id="menuSettingsBtn" class="quiet">Settings</button>
         <button id="menuPowerBtn" class="quiet">Power</button>
         <button id="menuCloseBtn" class="quiet">Close Menu</button>
       </div>
       <div class="count" id="menuCount"></div>
+    </div>
+
+    <div class="panel" id="settingsPane" style="display:none" inert aria-hidden="true">
+      <h2>Settings</h2>
+      <div id="settingsMsg" class="formMsg" role="status" aria-live="polite"></div>
+      <div class="settingsGrid">
+        <label class="formField">Maximum queued songs
+          <input id="settingQueueMax" type="number" min="1" max="50" step="1" inputmode="numeric">
+        </label>
+        <label class="formField">Minimum volume
+          <input id="settingVolumeMin" type="number" min="0" max="99" step="1" inputmode="numeric">
+        </label>
+        <label class="formField">Maximum volume
+          <input id="settingVolumeMax" type="number" min="1" max="100" step="1" inputmode="numeric">
+        </label>
+        <label class="formField">Volume step
+          <input id="settingVolumeStep" type="number" min="1" max="100" step="1" inputmode="numeric">
+        </label>
+        <label class="formField">Admin menu locks after inactivity (seconds)
+          <input id="settingIdleTimeout" type="number" min="5" max="600" step="1" inputmode="numeric">
+        </label>
+      </div>
+      <h3 class="settingsSubhead">System Time</h3>
+      <div id="timeMsg" class="formMsg" role="status" aria-live="polite"></div>
+      <div class="settingsGrid">
+        <label class="formField">Shared time zone
+          <input id="settingTimezone" type="text" maxlength="128" placeholder="Region/City"
+            autocomplete="off">
+        </label>
+        <label class="formField">Shared NTP server
+          <input id="settingNtpServer" type="text" maxlength="253" placeholder="pool.ntp.org"
+            autocomplete="off">
+        </label>
+        <label class="checkField">
+          <input id="kioskNtpEnabled" type="checkbox">
+          Synchronize kiosk clock with NTP
+        </label>
+        <label class="formField">Kiosk date and time
+          <input id="kioskTimeInput" type="datetime-local" step="60">
+        </label>
+      </div>
+      <p id="timeConfigNote" class="hint">FPP always synchronizes its clock with NTP. Its time zone
+        and NTP server use the shared values above; manual time is available for the kiosk only.</p>
+      <div class="row2">
+        <button id="settingsSaveBtn" class="quiet">Save Settings</button>
+        <button id="timeSaveBtn" class="quiet">Save Time Settings</button>
+        <button id="settingsPinBtn" class="quiet">Change Admin PIN</button>
+        <button id="settingsBackBtn" class="quiet">Back to Menu</button>
+      </div>
+    </div>
+
+    <div class="panel" id="pinChangePane" style="display:none" inert aria-hidden="true">
+      <h2>Change Admin PIN</h2>
+      <p class="hint">The new PIN will be used for both startup and the admin menu.</p>
+      <div id="pinChangeMsg" class="formMsg" role="status" aria-live="polite"></div>
+      <div class="settingsGrid">
+        <label class="formField">Current PIN
+          <input id="currentPinInput" type="password" inputmode="numeric" pattern="[0-9]{6}"
+            minlength="6" maxlength="6" autocomplete="off">
+        </label>
+        <label class="formField">New six-digit PIN
+          <input id="newPinInput" type="password" inputmode="numeric" pattern="[0-9]{6}"
+            minlength="6" maxlength="6" autocomplete="new-password">
+        </label>
+        <label class="formField">Confirm new PIN
+          <input id="confirmPinInput" type="password" inputmode="numeric" pattern="[0-9]{6}"
+            minlength="6" maxlength="6" autocomplete="new-password">
+        </label>
+      </div>
+      <div class="row2">
+        <button id="pinChangeSaveBtn" class="quiet">Save New PIN</button>
+        <button id="pinChangeBackBtn" class="quiet">Back to Settings</button>
+      </div>
     </div>
 
     <div class="panel" id="volPane" style="display:none" inert aria-hidden="true">
@@ -808,7 +904,8 @@
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const visibilityIds = new WeakMap();
   const songAnimationIds = new WeakMap();
-  const paneIds = ['pinPane', 'menuPane', 'volPane', 'queuePane', 'powerPane', 'playlistPane'];
+  const paneIds = ['pinPane', 'menuPane', 'settingsPane', 'pinChangePane',
+    'volPane', 'queuePane', 'powerPane', 'playlistPane'];
   const transitionDuration = 280;
   let toastTimer = null;
   let toastHideTimer = null;
@@ -891,7 +988,8 @@
   }
 
   function focusPaneControl(pane) {
-    const control = Array.from(pane.querySelectorAll('button:not(:disabled), input:not(:disabled)'))
+    const control = Array.from(pane.querySelectorAll(
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled)'))
       .find((element) => element.getClientRects().length > 0);
     if (control) control.focus({ preventScroll: true });
   }
@@ -1083,6 +1181,7 @@
   let pinBusy = false;
   let pinScope = 'startup';
   let idleTimer = null;
+  let adminIdleTimeoutSeconds = 30;
   let sessionTimer = null;
   let adminSession = null;
   let activePane = 'pinPane';
@@ -1106,7 +1205,11 @@
 
   function resetIdle() {
     clearTimeout(idleTimer);
-    if (startupComplete) idleTimer = setTimeout(closeModal, 30000);
+    if (!startupComplete) return;
+    idleTimer = setTimeout(() => {
+      if (adminSession) lockNow('Admin menu locked after inactivity');
+      else closeModal();
+    }, adminIdleTimeoutSeconds * 1000);
   }
 
   function hidePanes() {
@@ -1167,6 +1270,7 @@
       const r = await postJSON('/api/unlock', { pin: pin, scope: scope });
       const seconds = Number(r.data.seconds);
       const min = Number(r.data.min), max = Number(r.data.max), step = Number(r.data.step);
+      const idleTimeout = Number(r.data.idle_timeout);
       if (r.data.ok && scope === 'startup' && r.data.scope === 'startup') {
         startupComplete = true;
         pinScope = 'admin';
@@ -1175,12 +1279,14 @@
       } else if (r.data.ok && scope === 'admin' &&
           typeof r.data.token === 'string' && r.data.token.length > 0 &&
           Number.isFinite(seconds) && seconds > 0 && Number.isFinite(min) &&
-          Number.isFinite(max) && Number.isFinite(step) && min <= max && step > 0) {
+          Number.isFinite(max) && Number.isFinite(step) && min <= max && step > 0 &&
+          Number.isFinite(idleTimeout) && idleTimeout >= 5) {
         adminSession = {
           token: r.data.token,
-          end: Date.now() + seconds * 1000,
+          end: performance.now() + seconds * 1000,
           min: min, max: max, step: step
         };
+        adminIdleTimeoutSeconds = idleTimeout;
         if (wakePending) {
           const sleepExit = transitionVisibility($('sleepScreen'), false, 'block');
           const modalExit = closeModal();
@@ -1248,7 +1354,7 @@
   function showMenu(direction = -1) {
     if (!adminSession) return;
     resetConfirmations();
-    clearTimeout(idleTimer);
+    resetIdle();
     openModal();
     showPane('menuPane', direction);
     startSessionTimer();
@@ -1256,7 +1362,7 @@
 
   function showVolPane(v) {
     if (!adminSession) return;
-    clearTimeout(idleTimer);
+    resetIdle();
     const s = $('slider');
     s.min = adminSession.min; s.max = adminSession.max; s.step = adminSession.step;
     curVol = clampVol(typeof v === 'number' ? v : Math.round((adminSession.min + adminSession.max) / 2));
@@ -1267,7 +1373,7 @@
 
   function tickAdmin() {
     if (!adminSession) return;
-    const left = Math.ceil((adminSession.end - Date.now()) / 1000);
+    const left = Math.ceil((adminSession.end - performance.now()) / 1000);
     if (left <= 0) { lockNow('Admin menu locked again'); return; }
     const m = Math.floor(left / 60), sec = left % 60;
     const label = 'Menu locks in ' + m + ':' + (sec < 10 ? '0' : '') + sec;
@@ -1296,9 +1402,232 @@
     }
   }
 
+  let settingsCache = null;
+  let timeSettingsCache = null;
+
+  function fillSettingsForm(value) {
+    $('settingQueueMax').value = value.max_queue;
+    $('settingVolumeMin').value = value.volume_min;
+    $('settingVolumeMax').value = value.volume_max;
+    $('settingVolumeStep').value = value.volume_step;
+    $('settingIdleTimeout').value = value.idle_timeout_seconds;
+  }
+
+  function fillTimeForm(value) {
+    $('settingTimezone').value = value.timezone || '';
+    $('settingNtpServer').value = value.ntp_server || '';
+    $('kioskNtpEnabled').checked = Boolean(value.kiosk_ntp_enabled);
+    $('kioskTimeInput').value = value.kiosk_local_time || '';
+    const notes = [
+      'FPP always synchronizes its clock with NTP. Its time zone and NTP server use the shared values above; manual time is available for the kiosk only.'
+    ];
+    if (value.settings_differ) {
+      notes.push('The current kiosk and FPP time zone or NTP server differ; saving will apply the shared values to both.');
+    }
+    if (value.fpp_ntp_from_dhcp) {
+      notes.push('FPP is configured to use an NTP server supplied by DHCP, which may override the shared NTP server.');
+    }
+    $('timeConfigNote').textContent = notes.join(' ');
+    updateManualTimeFields();
+  }
+
+  function updateManualTimeFields() {
+    $('kioskTimeInput').disabled = $('kioskNtpEnabled').checked;
+  }
+
+  async function showSettingsPane() {
+    if (!adminSession) return;
+    resetIdle();
+    $('currentPinInput').value = '';
+    $('newPinInput').value = '';
+    $('confirmPinInput').value = '';
+    resetConfirmations();
+    openModal();
+    showPane('settingsPane', 1);
+    $('settingsMsg').textContent = 'Loading settings...';
+    $('settingsMsg').classList.remove('success');
+    $('timeMsg').textContent = 'Loading device time settings...';
+    $('timeMsg').classList.remove('success');
+    $('settingsSaveBtn').disabled = true;
+    $('timeSaveBtn').disabled = true;
+    startSessionTimer();
+    try {
+      const r = await postJSON('/api/settings/read', { token: adminSession.token });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok || !r.data.settings) {
+        $('settingsMsg').textContent = r.data.message || 'Could not load settings';
+        return;
+      }
+      settingsCache = r.data.settings;
+      fillSettingsForm(settingsCache);
+      $('settingsMsg').textContent = '';
+      $('settingsSaveBtn').disabled = false;
+      const timeResponse = await postJSON('/api/time/read', { token: adminSession.token });
+      if (timeResponse.status === 403 && timeResponse.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!timeResponse.data.ok || !timeResponse.data.time) {
+        $('timeMsg').textContent = timeResponse.data.message || 'Could not load device time settings';
+        return;
+      }
+      timeSettingsCache = timeResponse.data.time;
+      fillTimeForm(timeSettingsCache);
+      $('timeMsg').textContent = '';
+      $('timeSaveBtn').disabled = false;
+    } catch (e) {
+      if (!$('settingsSaveBtn').disabled) {
+        $('timeMsg').textContent = 'Could not contact the kiosk server';
+      } else {
+        $('settingsMsg').textContent = 'Could not contact the kiosk server';
+      }
+    }
+  }
+
+  function settingInteger(id, label) {
+    const text = $(id).value.trim();
+    if (!/^\d+$/.test(text)) throw new Error(label + ' must be a whole number');
+    return Number(text);
+  }
+
+  async function saveSettings() {
+    if (!adminSession || !settingsCache) return;
+    let updated;
+    try {
+      updated = Object.assign({}, settingsCache, {
+        max_queue: settingInteger('settingQueueMax', 'Queue capacity'),
+        volume_min: settingInteger('settingVolumeMin', 'Minimum volume'),
+        volume_max: settingInteger('settingVolumeMax', 'Maximum volume'),
+        volume_step: settingInteger('settingVolumeStep', 'Volume step'),
+        idle_timeout_seconds: settingInteger('settingIdleTimeout', 'PIN prompt timeout')
+      });
+    } catch (e) {
+      $('settingsMsg').textContent = e.message;
+      return;
+    }
+    $('settingsSaveBtn').disabled = true;
+    $('settingsMsg').textContent = 'Saving settings...';
+    $('settingsMsg').classList.remove('success');
+    try {
+      const r = await postJSON('/api/settings/save', {
+        token: adminSession.token, settings: updated
+      });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok) {
+        $('settingsMsg').textContent = r.data.message || 'Could not save settings';
+        return;
+      }
+      settingsCache = r.data.settings;
+      adminSession.min = settingsCache.volume_min;
+      adminSession.max = settingsCache.volume_max;
+      adminSession.step = settingsCache.volume_step;
+      adminIdleTimeoutSeconds = settingsCache.idle_timeout_seconds;
+      resetIdle();
+      if (typeof fppVolume === 'number') fppVolume = clampVol(fppVolume);
+      curVol = clampVol(curVol);
+      fillSettingsForm(settingsCache);
+      $('settingsMsg').textContent = r.data.message || 'Settings saved';
+      $('settingsMsg').classList.add('success');
+    } catch (e) {
+      $('settingsMsg').textContent = 'Could not contact the kiosk server';
+    } finally {
+      $('settingsSaveBtn').disabled = false;
+    }
+  }
+
+  async function saveTimeSettings() {
+    if (!adminSession || !timeSettingsCache) return;
+    const updated = {
+      timezone: $('settingTimezone').value.trim(),
+      ntp_server: $('settingNtpServer').value.trim(),
+      kiosk_ntp_enabled: $('kioskNtpEnabled').checked,
+      kiosk_local_time: $('kioskTimeInput').value
+    };
+    $('timeSaveBtn').disabled = true;
+    $('timeMsg').textContent = 'Applying time settings...';
+    $('timeMsg').classList.remove('success');
+    try {
+      const r = await postJSON('/api/time/save', {
+        token: adminSession.token, time: updated
+      });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok) {
+        $('timeMsg').textContent = r.data.message || 'Could not apply time settings';
+        return;
+      }
+      timeSettingsCache = r.data.time;
+      fillTimeForm(timeSettingsCache);
+      $('timeMsg').textContent = r.data.message || 'Time settings saved';
+      $('timeMsg').classList.add('success');
+    } catch (e) {
+      $('timeMsg').textContent = 'Could not contact the kiosk server';
+    } finally {
+      $('timeSaveBtn').disabled = false;
+    }
+  }
+
+  function showPinChangePane() {
+    if (!adminSession) return;
+    resetIdle();
+    $('currentPinInput').value = '';
+    $('newPinInput').value = '';
+    $('confirmPinInput').value = '';
+    $('pinChangeMsg').textContent = '';
+    showPane('pinChangePane', 1);
+  }
+
+  async function savePinChange() {
+    if (!adminSession) return;
+    const currentPin = $('currentPinInput').value;
+    const newPin = $('newPinInput').value;
+    const confirmPin = $('confirmPinInput').value;
+    if (newPin !== confirmPin) {
+      $('pinChangeMsg').textContent = 'New PIN entries do not match';
+      return;
+    }
+    $('pinChangeSaveBtn').disabled = true;
+    $('pinChangeMsg').textContent = 'Saving new PIN...';
+    try {
+      const r = await postJSON('/api/pin/change', {
+        token: adminSession.token,
+        current_pin: currentPin,
+        new_pin: newPin,
+        confirm_new_pin: confirmPin
+      });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok) {
+        $('pinChangeMsg').textContent = r.data.message || 'Could not change PIN';
+        return;
+      }
+      $('currentPinInput').value = '';
+      $('newPinInput').value = '';
+      $('confirmPinInput').value = '';
+      lockNow(r.data.message || 'PIN changed. Unlock with the new PIN.');
+    } catch (e) {
+      $('pinChangeMsg').textContent = 'Could not contact the kiosk server';
+    } finally {
+      $('pinChangeSaveBtn').disabled = false;
+    }
+  }
+
   function lockNow(msg) {
     const token = adminSession ? adminSession.token : null;
     adminSession = null;
+    $('currentPinInput').value = '';
+    $('newPinInput').value = '';
+    $('confirmPinInput').value = '';
     clearInterval(sessionTimer);
     clearInterval(qTimer);
     clearTimeout(sendTimer);
@@ -1314,7 +1643,7 @@
 
   function showQueuePane() {
     if (!adminSession) return;
-    clearTimeout(idleTimer);
+    resetIdle();
     qTick();
     renderQueue(true);
     showPane('queuePane', 1);
@@ -1322,7 +1651,7 @@
 
   function qTick() {
     if (!adminSession) return;
-    const left = Math.ceil((adminSession.end - Date.now()) / 1000);
+    const left = Math.ceil((adminSession.end - performance.now()) / 1000);
     if (left <= 0) { lockNow('Admin menu locked again'); return; }
     const m = Math.floor(left / 60), sec = left % 60;
     $('qCount').textContent = 'Menu locks in ' + m + ':' + (sec < 10 ? '0' : '') + sec;
@@ -1453,7 +1782,7 @@
 
   async function showPlaylistManager() {
     if (!adminSession) return;
-    clearTimeout(idleTimer);
+    resetIdle();
     resetConfirmations();
     openModal();
     showPane('playlistPane', 1);
@@ -1620,13 +1949,21 @@
     managerAfterUnlock = false;
     pinScope = 'admin';
     openModal();
-    if (adminSession && Date.now() < adminSession.end) showMenu(1);
+    if (adminSession && performance.now() < adminSession.end) showMenu(1);
     else showPinPane('');
   });
   $('pinCancel').addEventListener('click', closeModal);
   $('menuVolBtn').addEventListener('click', () => showVolPane(fppVolume));
   $('menuQueueBtn').addEventListener('click', showQueuePane);
+  $('menuSettingsBtn').addEventListener('click', showSettingsPane);
   $('menuPowerBtn').addEventListener('click', showPowerPane);
+  $('settingsSaveBtn').addEventListener('click', saveSettings);
+  $('timeSaveBtn').addEventListener('click', saveTimeSettings);
+  $('kioskNtpEnabled').addEventListener('change', updateManualTimeFields);
+  $('settingsPinBtn').addEventListener('click', showPinChangePane);
+  $('settingsBackBtn').addEventListener('click', () => showMenu(-1));
+  $('pinChangeSaveBtn').addEventListener('click', savePinChange);
+  $('pinChangeBackBtn').addEventListener('click', showSettingsPane);
   $('pmSaveBtn').addEventListener('click', savePlaylistManager);
   $('pmBackBtn').addEventListener('click', () => lockNow('Playlist manager closed'));
   $('menuCloseBtn').addEventListener('click', () => lockNow('Admin menu locked'));
@@ -1643,9 +1980,14 @@
     openModal();
     showPinPane('Enter admin PIN to wake');
   });
+  $('modal').addEventListener('pointerdown', resetIdle);
+  $('modal').addEventListener('keydown', resetIdle, true);
+  $('modal').addEventListener('input', resetIdle);
+  $('modal').addEventListener('change', resetIdle);
   $('modal').addEventListener('keydown', (event) => {
     if (event.key !== 'Tab' || !activePane) return;
-    const controls = Array.from($(activePane).querySelectorAll('button:not(:disabled), input:not(:disabled)'))
+    const controls = Array.from($(activePane).querySelectorAll(
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled)'))
       .filter((element) => element.getClientRects().length > 0);
     if (!controls.length) {
       event.preventDefault();

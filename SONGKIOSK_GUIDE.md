@@ -97,6 +97,7 @@ The kiosk files belong in `/home/kiosk/songkiosk/`. Upload or overwrite these ru
 
 - `server.py` — kiosk server, including the splash readiness image route
 - `index.html` — main kiosk page
+- `songkiosk_time_control.py` — source for the optional kiosk clock helper
 - `startup.html` — local full-screen Falcon Christmas splash page
 - `kiosk-start.sh` — Chromium kiosk launcher
 - `Site Logo Transparent 4.png` — logo used by the splash and desktop background
@@ -123,6 +124,7 @@ Use your normal Raspberry Pi desktop/SSH login and upload the files to a folder 
 ```sh
 sudo cp ~/songkiosk-upload/server.py \
   ~/songkiosk-upload/index.html \
+~/songkiosk-upload/songkiosk_time_control.py \
   ~/songkiosk-upload/startup.html \
   ~/songkiosk-upload/kiosk-start.sh \
   ~/songkiosk-upload/'Site Logo Transparent 4.png' \
@@ -140,6 +142,7 @@ sudo chown kiosk:kiosk /home/kiosk/songkiosk
 sudo chmod u+rwx /home/kiosk/songkiosk
 sudo chown kiosk:kiosk /home/kiosk/songkiosk/server.py \
   /home/kiosk/songkiosk/index.html \
+  /home/kiosk/songkiosk/songkiosk_time_control.py \
   /home/kiosk/songkiosk/startup.html \
   /home/kiosk/songkiosk/kiosk-start.sh \
   '/home/kiosk/songkiosk/Site Logo Transparent 4.png'
@@ -153,6 +156,10 @@ if [ -f /home/kiosk/songkiosk/playlist_config.json ]; then
   sudo chown kiosk:kiosk /home/kiosk/songkiosk/playlist_config.json
 fi
 ```
+
+The server also creates `settings.json` with the current queue, volume, and admin-modal inactivity timeout defaults. After an admin changes the shared startup/admin PIN, it stores only a salted hash in `admin_pin.json` with owner-only permissions. Preserve both files during updates. If `admin_pin.json` is missing, the server falls back to `ADMIN_PIN` from `/etc/songkiosk.env`.
+
+Open **Menu > Settings** after entering the admin PIN to adjust queue capacity, volume limits and step, or the admin inactivity timeout. The same screen changes the shared startup/admin PIN after verifying the current PIN. Settings and the changed PIN persist across restarts.
 
 ### Install the service unit (first install only)
 
@@ -286,6 +293,40 @@ Reboot and shutdown controls only work after this step. The kiosk web server mus
 
 Reboot and shutdown are guarded by the shared admin PIN session and require a second tap in the UI. Sleep displays an animated Falcon Christmas screensaver in the browser; it does not power down the display hardware, and audio plus the server continue running. Tap the screen and enter the admin PIN to wake.
 
+### Enable kiosk clock settings (optional)
+
+The Settings screen changes the kiosk Pi clock through a fixed, root-owned helper. Install it outside the project directory so the `kiosk` service account cannot modify a program it can run as root:
+
+```sh
+sudo install -o root -g root -m 755 \
+  /home/kiosk/songkiosk/songkiosk_time_control.py \
+  /usr/local/sbin/songkiosk_time_control.py
+```
+
+Allow the service account to run only that helper with no command-line arguments:
+
+```sh
+sudo visudo -f /etc/sudoers.d/songkiosk-time
+```
+
+Add:
+
+```sudoers
+kiosk ALL=(root) NOPASSWD: /usr/local/sbin/songkiosk_time_control.py ""
+```
+
+Then validate the sudoers file and permission without changing the clock:
+
+```sh
+sudo chmod 0440 /etc/sudoers.d/songkiosk-time
+sudo visudo -c
+sudo -u kiosk sudo -n -l /usr/local/sbin/songkiosk_time_control.py
+```
+
+The helper validates every setting and invokes only fixed `timedatectl` and `systemctl` operations without a shell. NTP synchronization uses `systemd-timesyncd`; ensure that service is installed on the kiosk Pi. If the helper is not installed or permitted, kiosk clock controls report an error and do not claim success.
+
+The Settings screen also updates FPP through its documented settings API. FPP always keeps NTP synchronization enabled; the screen sets its time zone and shared NTP server, but does not offer a manual FPP clock or an NTP-off switch because those settings are not supported by FPP. If FPP's **Use NTP Server from DHCP** setting is enabled, the DHCP-provided server may override the shared server; the kiosk reports this condition but does not change FPP's network configuration.
+
 ## 7. Smoke-test the kiosk
 
 On the Pi's touchscreen, verify:
@@ -304,7 +345,7 @@ The playlist button selection and order are stored in `playlist_config.json`; do
 
 1. Keep the existing protected `/etc/songkiosk.env`; do not overwrite it with a project copy.
 2. Run the tests on the development machine.
-3. Transfer and overwrite `server.py`, `index.html`, `startup.html`, `kiosk-start.sh`, and the logo. Preserve the existing `playlist_config.json`; it contains the selected home-screen playlists and their order.
+3. Transfer and overwrite `server.py`, `index.html`, `startup.html`, `kiosk-start.sh`, `songkiosk_time_control.py`, and the logo. Preserve `playlist_config.json`, `settings.json`, and `admin_pin.json`; they contain the selected playlists, admin settings, and (if changed) the hashed shared PIN. If the time helper changed, reinstall its root-owned copy as described in [clock settings](#enable-kiosk-clock-settings-optional).
 4. Reapply executable permission to `kiosk-start.sh` if necessary.
 5. Restart `songkiosk.service`, check its status and logs, then complete the smoke test above.
 6. Install the service unit and run `daemon-reload` only if `songkiosk.service` itself changed.
