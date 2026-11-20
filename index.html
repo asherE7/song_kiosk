@@ -137,7 +137,16 @@
   .pm-row span { min-width: 0; overflow-wrap: anywhere; }
   .pm-empty { padding: 8px; color: #718576; font-size: 16px; }
   #pmMsg { min-height: 24px; color: #a43e35; font-size: 16px; }
-  #sleepScreen { position: fixed; inset: 0; display: none; background: #000; z-index: 19; }
+  #sleepScreen {
+    position: fixed;
+    inset: 0;
+    display: none;
+    z-index: 19;
+    overflow: hidden;
+    background:
+      radial-gradient(ellipse at 50% 42%, rgba(35, 81, 51, .55), transparent 58%),
+      linear-gradient(160deg, #10251b 0%, #07120c 68%);
+  }
 
   :root {
     color-scheme: dark;
@@ -488,7 +497,7 @@
   .hint { color: #6a806e; font-size: 15px; line-height: 1.45; }
   .menuActions { gap: 9px; }
   #sleepScreen {
-    background: #07120c;
+    isolation: isolate;
     opacity: 1;
     transform: translateY(0);
     transition: opacity .26s ease, transform .26s ease;
@@ -498,6 +507,136 @@
     transform: translateY(16px);
   }
   #sleepScreen.is-leaving { pointer-events: none; }
+  .saver-snow {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .saver-snow i {
+    position: absolute;
+    top: var(--top);
+    left: var(--x);
+    width: var(--size);
+    height: var(--size);
+    border-radius: 50%;
+    background: #e7f2e7;
+    box-shadow: 0 0 8px rgba(231, 242, 231, .55);
+    opacity: .8;
+    animation: saver-snowfall var(--duration) linear var(--delay) infinite;
+  }
+  .saver-snow i:nth-child(1) { --x: 4%; --top: 8vh; --size: 4px; --duration: 17s; --delay: -8s; --drift: 22px; }
+  .saver-snow i:nth-child(2) { --x: 13%; --top: 51vh; --size: 6px; --duration: 21s; --delay: -15s; --drift: -30px; }
+  .saver-snow i:nth-child(3) { --x: 22%; --top: 24vh; --size: 3px; --duration: 18s; --delay: -5s; --drift: 36px; }
+  .saver-snow i:nth-child(4) { --x: 31%; --top: 73vh; --size: 5px; --duration: 24s; --delay: -20s; --drift: -18px; }
+  .saver-snow i:nth-child(5) { --x: 40%; --top: 37vh; --size: 4px; --duration: 19s; --delay: -12s; --drift: 28px; }
+  .saver-snow i:nth-child(6) { --x: 49%; --top: 13vh; --size: 6px; --duration: 23s; --delay: -3s; --drift: -34px; }
+  .saver-snow i:nth-child(7) { --x: 58%; --top: 62vh; --size: 3px; --duration: 20s; --delay: -17s; --drift: 20px; }
+  .saver-snow i:nth-child(8) { --x: 67%; --top: 30vh; --size: 5px; --duration: 25s; --delay: -10s; --drift: -26px; }
+  .saver-snow i:nth-child(9) { --x: 76%; --top: 82vh; --size: 4px; --duration: 18s; --delay: -6s; --drift: 32px; }
+  .saver-snow i:nth-child(10) { --x: 85%; --top: 44vh; --size: 6px; --duration: 22s; --delay: -19s; --drift: -22px; }
+  .saver-snow i:nth-child(11) { --x: 94%; --top: 18vh; --size: 3px; --duration: 20s; --delay: -13s; --drift: 26px; }
+  .saver-snow i:nth-child(12) { --x: 9%; --top: 88vh; --size: 5px; --duration: 24s; --delay: -2s; --drift: -28px; }
+  .saver-snow i:nth-child(13) { --x: 54%; --top: 91vh; --size: 4px; --duration: 21s; --delay: -11s; --drift: 18px; }
+  .saver-snow i:nth-child(14) { --x: 89%; --top: 68vh; --size: 5px; --duration: 19s; --delay: -16s; --drift: -32px; }
+  @keyframes saver-snowfall {
+    0% { opacity: 0; transform: translate3d(0, 0, 0) rotate(0); }
+    12%, 82% { opacity: .78; }
+    100% { opacity: 0; transform: translate3d(var(--drift), calc(100vh - var(--top)), 0) rotate(180deg); }
+  }
+  .saver-lights {
+    position: absolute;
+    top: clamp(22px, 6vh, 60px);
+    left: 0;
+    display: flex;
+    width: 100%;
+    justify-content: space-evenly;
+    padding: 10px 6vw 0;
+    pointer-events: none;
+  }
+  .saver-lights::before {
+    position: absolute;
+    top: 0;
+    left: 4%;
+    width: 92%;
+    height: 24px;
+    border-top: 1px solid rgba(232, 189, 104, .5);
+    border-radius: 50%;
+    content: "";
+  }
+  .saver-light {
+    position: relative;
+    width: 12px;
+    height: 16px;
+    flex: none;
+    border-radius: 48% 48% 45% 45%;
+    box-shadow: 0 0 13px currentColor;
+    animation: saver-light-glow 3.6s ease-in-out infinite alternate;
+  }
+  .saver-light:nth-child(1) { color: #e8bd68; background: currentColor; animation-delay: -.3s; }
+  .saver-light:nth-child(2) { color: #a9473d; background: currentColor; animation-delay: -1.7s; }
+  .saver-light:nth-child(3) { color: #9db8a2; background: currentColor; animation-delay: -.9s; }
+  .saver-light:nth-child(4) { color: #e8bd68; background: currentColor; animation-delay: -2.4s; }
+  .saver-light:nth-child(5) { color: #a9473d; background: currentColor; animation-delay: -.6s; }
+  .saver-light:nth-child(6) { color: #9db8a2; background: currentColor; animation-delay: -2.9s; }
+  .saver-light:nth-child(7) { color: #e8bd68; background: currentColor; animation-delay: -1.3s; }
+  .saver-light:nth-child(8) { color: #a9473d; background: currentColor; animation-delay: -2s; }
+  .saver-light:nth-child(9) { color: #9db8a2; background: currentColor; animation-delay: -.1s; }
+  @keyframes saver-light-glow {
+    from { opacity: .55; filter: brightness(.8); }
+    to { opacity: 1; filter: brightness(1.35); }
+  }
+  .saver-content {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    min-height: 100%;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 80px 24px 32px;
+    text-align: center;
+  }
+  .saver-mark {
+    display: grid;
+    width: clamp(68px, 14vw, 100px);
+    aspect-ratio: 1;
+    place-items: center;
+    border: 1px solid rgba(232, 189, 104, .55);
+    border-radius: 50%;
+    color: var(--amber-400);
+    box-shadow: 0 0 32px rgba(232, 189, 104, .14), inset 0 0 24px rgba(232, 189, 104, .08);
+    animation: saver-mark-glow 4s ease-in-out infinite;
+  }
+  .saver-mark::before { content: "✦"; font-size: clamp(34px, 8vw, 58px); }
+  @keyframes saver-mark-glow {
+    50% { box-shadow: 0 0 42px rgba(232, 189, 104, .3), inset 0 0 30px rgba(232, 189, 104, .15); }
+  }
+  .saver-brand {
+    margin: 24px 0 4px;
+    color: var(--cream-100);
+    font-size: clamp(23px, 6vw, 48px);
+    font-weight: 750;
+    letter-spacing: .12em;
+    text-shadow: 0 0 24px rgba(232, 189, 104, .2);
+  }
+  .saver-kiosk {
+    margin: 0;
+    color: var(--amber-400);
+    font-size: 13px;
+    font-weight: 750;
+    letter-spacing: .32em;
+  }
+  .saver-wake {
+    margin: clamp(32px, 8vh, 64px) 0 6px;
+    color: var(--cream-100);
+    font-size: clamp(16px, 3.8vw, 20px);
+  }
+  .saver-pin {
+    margin: 0;
+    color: var(--sage-500);
+    font-size: 14px;
+  }
 
   @media (orientation: landscape) and (min-width: 760px) {
     #grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -541,6 +680,9 @@
       transition-duration: .01ms !important;
     }
     #toast, #grid button.song-entering { animation: none; }
+    #sleepScreen .saver-snow i { animation: none; opacity: .55; }
+    #sleepScreen .saver-light { animation: none; opacity: .85; filter: none; }
+    #sleepScreen .saver-mark { animation: none; }
   }
 </style>
 </head>
@@ -640,7 +782,24 @@
       </div>
     </div>
   </div>
-  <div id="sleepScreen" aria-label="Kiosk asleep" aria-hidden="true" inert></div>
+  <div id="sleepScreen" role="region" aria-label="Kiosk asleep. Tap anywhere to wake; an admin PIN is required." aria-hidden="true" inert>
+    <div class="saver-snow" aria-hidden="true">
+      <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+      <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+    </div>
+    <div class="saver-lights" aria-hidden="true">
+      <i class="saver-light"></i><i class="saver-light"></i><i class="saver-light"></i>
+      <i class="saver-light"></i><i class="saver-light"></i><i class="saver-light"></i>
+      <i class="saver-light"></i><i class="saver-light"></i><i class="saver-light"></i>
+    </div>
+    <div class="saver-content">
+      <div class="saver-mark" aria-hidden="true"></div>
+      <h2 class="saver-brand">FALCON CHRISTMAS</h2>
+      <p class="saver-kiosk">SONG KIOSK</p>
+      <p class="saver-wake">Tap anywhere to wake</p>
+      <p class="saver-pin">Admin PIN required</p>
+    </div>
+  </div>
 
 <script>
   const $ = (id) => document.getElementById(id);
