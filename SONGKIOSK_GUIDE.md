@@ -1,0 +1,310 @@
+# Song Kiosk Setup Guide
+
+This guide deploys the current local-only kiosk implementation to Raspberry Pi OS. The web server binds to `127.0.0.1:8080`; it is designed for Chromium running on the Pi and is not reachable from other LAN devices. FPP remains reachable over your LAN, so keep that network trusted.
+
+It combines the former `DEPLOYMENT_GUIDE.md`, `WINSCP_GUIDE.md`, `STARTUP_SPLASH.md`, and `POWER_SETUP.md` into a single walkthrough, in setup order.
+
+## Contents
+
+1. [Before you begin](#before-you-begin)
+2. [Configure the Pi service environment](#1-configure-the-pi-service-environment)
+3. [Connect to the Pi with WinSCP](#2-connect-to-the-pi-with-winscp)
+4. [Transfer the runtime files](#3-transfer-the-runtime-files)
+5. [Start and verify the server](#4-start-and-verify-the-server)
+6. [Configure the desktop kiosk (startup splash)](#5-configure-the-desktop-kiosk-startup-splash)
+7. [Set up the power controls](#6-set-up-the-power-controls-optional)
+8. [Smoke-test the kiosk](#7-smoke-test-the-kiosk)
+9. [Updating an existing installation](#updating-an-existing-installation)
+
+## Before you begin
+
+You need:
+
+- Raspberry Pi OS Trixie Desktop (or a compatible Pi desktop with Chromium and labwc).
+- A Pi account named `kiosk`, with the project installed at `/home/kiosk/songkiosk` as expected by the service unit.
+- SSH/SFTP enabled on the Pi and a Windows transfer tool such as WinSCP.
+- The FPP controller's LAN address and FPP login.
+- A private six-digit kiosk PIN that is not `100713`, `123456`, or `000000`.
+
+In `server.py`, verify that `FPP_URL` points to your FPP controller. Do not put the FPP username/password or the admin PIN into source code. Run the project tests on the development machine before deployment:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+The tests use mocked FPP calls and do not reboot or shut down the machine.
+
+## 1. Configure the Pi service environment
+
+On the Pi, create the environment file used by `songkiosk.service`:
+
+```sh
+sudo nano /etc/songkiosk.env
+```
+
+Add your actual FPP credentials and a private PIN (replace every example value):
+
+```ini
+FPP_USERNAME=your_fpp_username
+FPP_PASSWORD=your_fpp_password
+ADMIN_PIN=573924
+```
+
+Use your own six-digit PIN. Avoid extra spaces around `=`. Save, then restrict access:
+
+```sh
+sudo chown root:root /etc/songkiosk.env
+sudo chmod 600 /etc/songkiosk.env
+```
+
+Systemd reads this file (via `EnvironmentFile=/etc/songkiosk.env`) before starting the unprivileged `kiosk` service. Keep it off the Windows project folder, out of source control, and do not send its contents in chat or screenshots. If FPP credentials contain characters special to systemd environment-file syntax, quote and escape them according to systemd's `EnvironmentFile` rules.
+
+The PIN protects both the startup gate and the admin menu. It is not a substitute for keeping the Pi and FPP controller on a trusted network.
+
+## 2. Connect to the Pi with WinSCP
+
+This guide uses **SFTP**, a secure file-transfer protocol carried over SSH, to copy files from the Windows project folder to the Pi over your local network.
+
+### Enable SSH on the Pi
+
+If SSH is not already enabled, open Raspberry Pi Configuration or run `sudo raspi-config` on the Pi, enable SSH in the interface options, and apply the change. Keep SSH available only on your trusted local network. Do not expose port 22 to the public internet.
+
+### Find the Pi's network address
+
+On the Pi, open a terminal and run:
+
+```sh
+hostname -I
+```
+
+Use the Pi's local address (for example, `192.168.1.42`) in WinSCP. You can also try `raspberrypi.local` if the hostname has not been changed and your network supports local hostname discovery. If neither works, find the Pi's address in your router's connected-device list.
+
+### Connect
+
+1. Install WinSCP from its official website: [winscp.net](https://winscp.net/).
+2. Open WinSCP and choose **New Site**.
+3. Set **File protocol** to **SFTP** and **Port number** to **22**.
+4. Enter the Pi's address as **Host name**.
+5. Enter the Pi account's **User name** and its password, or select the private key if your SSH login uses a key.
+6. Select **Login**.
+7. On a first connection, WinSCP may ask you to trust the Pi's SSH host key. Accept it only if you intended to connect to your Pi. If WinSCP later reports that the saved host key has changed unexpectedly, stop and verify the Pi rather than accepting the new key automatically.
+
+The account used for SFTP must be able to write to `/home/kiosk/songkiosk/` for the direct-upload method below. If you do not have a `kiosk` login, or WinSCP reports **Permission denied**, use the [staging-folder method](#if-direct-upload-is-denied-use-a-staging-folder).
+
+## 3. Transfer the runtime files
+
+The kiosk files belong in `/home/kiosk/songkiosk/`. Upload or overwrite these runtime files:
+
+- `server.py` — kiosk server, including the splash readiness image route
+- `index.html` — main kiosk page
+- `startup.html` — local full-screen Falcon Christmas splash page
+- `kiosk-start.sh` — Chromium kiosk launcher
+- `Site Logo Transparent 4.png` — logo used by the splash and desktop background
+- `songkiosk.service` — needed only for first-time service installation or when updating the unit
+
+Do **not** transfer `.venv`, `__pycache__`, `/etc/songkiosk.env`, or the whole project directory. The Pi uses its system Python and its own protected environment file. Keep the existing protected `/etc/songkiosk.env`; it is separate from `/home/kiosk/songkiosk/`.
+
+### Upload directly to the kiosk folder
+
+After login, WinSCP shows the Windows files in one pane and the Pi files in the other.
+
+1. In WinSCP's **local** pane, browse to the project folder containing `server.py` and the logo.
+2. In the **remote** pane, open `/home/kiosk/songkiosk/`.
+3. Select the files listed above in the local pane and drag them to the remote pane, or select **Upload**.
+4. If asked whether to overwrite existing files, choose **Overwrite**. Leave other existing kiosk files in place.
+5. Wait for the transfer queue to finish and check that all files appear in the remote pane.
+
+WinSCP's automatic transfer mode is fine; it transfers the PNG as binary and preserves the text files correctly.
+
+### If direct upload is denied: use a staging folder
+
+Use your normal Raspberry Pi desktop/SSH login and upload the files to a folder inside that account's home directory, such as `songkiosk-upload`. Create the folder in the remote pane if needed. Then open a terminal on the Pi and copy the files into the service's kiosk directory with administrator permission:
+
+```sh
+sudo cp ~/songkiosk-upload/server.py \
+  ~/songkiosk-upload/index.html \
+  ~/songkiosk-upload/startup.html \
+  ~/songkiosk-upload/kiosk-start.sh \
+  ~/songkiosk-upload/'Site Logo Transparent 4.png' \
+  /home/kiosk/songkiosk/
+```
+
+If you chose a different staging folder, adjust the source paths. Add `songkiosk.service` to the command on a first install or when the unit changed.
+
+### Fix ownership and launcher permissions
+
+Run these on the Pi after either upload method:
+
+```sh
+sudo chown kiosk:kiosk /home/kiosk/songkiosk
+sudo chmod u+rwx /home/kiosk/songkiosk
+sudo chown kiosk:kiosk /home/kiosk/songkiosk/server.py \
+  /home/kiosk/songkiosk/index.html \
+  /home/kiosk/songkiosk/startup.html \
+  /home/kiosk/songkiosk/kiosk-start.sh \
+  '/home/kiosk/songkiosk/Site Logo Transparent 4.png'
+sudo chmod +x /home/kiosk/songkiosk/kiosk-start.sh
+```
+
+The server creates `/home/kiosk/songkiosk/playlist_config.json` on first start using the current five playlists. The `kiosk` service account needs write permission to the project directory so it can save playlist changes. If this file already exists, preserve it during updates and ensure it is owned by `kiosk`:
+
+```sh
+if [ -f /home/kiosk/songkiosk/playlist_config.json ]; then
+  sudo chown kiosk:kiosk /home/kiosk/songkiosk/playlist_config.json
+fi
+```
+
+### Install the service unit (first install only)
+
+If this is the first installation, make sure `songkiosk.service` is in `/home/kiosk/songkiosk/`, then install and enable it:
+
+```sh
+sudo install -o root -g root -m 644 \
+  /home/kiosk/songkiosk/songkiosk.service \
+  /etc/systemd/system/songkiosk.service
+sudo systemctl daemon-reload
+sudo systemctl enable songkiosk.service
+```
+
+If you update `songkiosk.service` later, install the new unit and run `sudo systemctl daemon-reload` again. The current unit runs Python as the unprivileged `kiosk` user and loads `/etc/songkiosk.env`.
+
+## 4. Start and verify the server
+
+Restart the service after copying the files and configuring the environment:
+
+```sh
+sudo systemctl restart songkiosk.service
+sudo systemctl --no-pager --full status songkiosk.service
+```
+
+The status should show `active (running)`. Confirm the startup image is served locally:
+
+```sh
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  http://127.0.0.1:8080/startup-logo.png
+```
+
+It should print `200`. Confirm the server is listening on loopback, not all interfaces:
+
+```sh
+ss -ltn | grep ':8080'
+```
+
+The local address should be `127.0.0.1:8080`. If the service fails, inspect its logs:
+
+```sh
+sudo journalctl -u songkiosk.service -n 80 --no-pager
+```
+
+Common startup errors include missing `FPP_USERNAME`, `FPP_PASSWORD`, or `ADMIN_PIN`; a PIN with other than six ASCII digits; a known default PIN; or an incorrect `FPP_URL` in `server.py`.
+
+## 5. Configure the desktop kiosk (startup splash)
+
+File transfer alone does not change the desktop wallpaper or Chromium autostart. This section adds two layers to startup:
+
+- The desktop background is set to the Falcon Christmas logo. This covers the desktop during the delay before the graphical session starts Chromium.
+- Chromium launches directly into a local full-screen splash page. The splash remains visible while the kiosk server starts, then automatically opens the existing PIN page.
+
+The splash is local and does not need network access; it checks the server through the Pi's loopback interface and remains visible for at least five seconds, even if the server responds immediately. Once the server is ready and the minimum display time has elapsed, the splash slides away before opening the PIN page; reduced-motion preferences skip that exit animation. Failed playlist starts remain in the queue and are retried instead of being silently discarded.
+
+The Chromium launcher uses `--password-store=basic` to avoid an interactive desktop keyring-unlock prompt during unattended startup. Do not save passwords in Chromium on this kiosk; the basic store does not encrypt saved browser passwords.
+
+The desktop session must be logged in as the account that owns the graphical session. The steps below assume that account is `kiosk`; if it is another account, use that account's home directory and make sure it can read the kiosk files.
+
+### Use the logo as the desktop background
+
+In the Trixie desktop's background/appearance settings, choose:
+
+`/home/kiosk/songkiosk/Site Logo Transparent 4.png`
+
+This is what hides the normal desktop background before Chromium has opened. If desired, disable desktop icons and set the panel to auto-hide in the desktop's appearance/panel settings.
+
+### Add the Chromium launcher to labwc
+
+Raspberry Pi OS Trixie Desktop uses labwc. Work as the same Linux account that logs into the desktop (check with `whoami`; the home folder is shown by `echo "$HOME"`). Open a terminal on the Pi or connect to it over SSH. First inspect the existing autostart file and locate its Chromium command:
+
+```sh
+ls -la ~/.config/labwc
+grep -nEi 'chromium|index\.html|kiosk' ~/.config/labwc/autostart
+nano ~/.config/labwc/autostart
+```
+
+In the file, replace the existing line that launches Chromium with this launcher line:
+
+```sh
+/home/kiosk/songkiosk/kiosk-start.sh &
+```
+
+Keep unrelated autostart lines unchanged. Ensure only one Chromium kiosk launcher is enabled: do not leave the old Chromium command in place or add a second launcher, or two browser windows may open. If `~/.config/labwc/autostart` does not exist, create the directory with `mkdir -p ~/.config/labwc` and then open the file in nano. If it exists but has no Chromium line, inspect other autostart files before adding the launcher. Do not remove `songkiosk.service`; it runs the web server and is separate from the desktop browser.
+
+Log out and back in, or reboot, to test. Chromium should show the Falcon logo while waiting for the local server, then switch to the Startup PIN screen. Enter the configured PIN to reveal the song screen. Opening the admin menu still requires a separate PIN entry.
+
+If the PIN screen does not appear, check that `songkiosk.service` is running and that `startup.html`, `server.py`, and the logo are all in `/home/kiosk/songkiosk/`.
+
+## 6. Set up the power controls (optional)
+
+Reboot and shutdown controls only work after this step. The kiosk web server must remain unprivileged (`User=kiosk`). Reboot and shutdown use `sudo -n /usr/bin/systemctl ...`, so the Pi needs a sudoers rule that permits only those two exact commands. Make sure `/etc/songkiosk.env` is already configured as described in [step 1](#1-configure-the-pi-service-environment).
+
+1. Confirm the systemctl path:
+
+   ```bash
+   command -v systemctl
+   ```
+
+   The commands in `server.py` expect `/usr/bin/systemctl`. If the path differs on the Pi, update the two fixed command paths in `start_power_action()` and use the same path below.
+
+2. Create a sudoers drop-in using `visudo`:
+
+   ```bash
+   sudo visudo -f /etc/sudoers.d/songkiosk-power
+   ```
+
+   Add this line:
+
+   ```sudoers
+   kiosk ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff
+   ```
+
+3. Validate sudoers syntax and the installed permission without running either power action:
+
+   ```bash
+   sudo chmod 0440 /etc/sudoers.d/songkiosk-power
+   sudo visudo -c
+   sudo -l -U kiosk
+   sudo -u kiosk sudo -n -l /usr/bin/systemctl reboot
+   sudo -u kiosk sudo -n -l /usr/bin/systemctl poweroff
+   ```
+
+   The `kiosk` account should be allowed to run only the listed systemctl operations without a password. These commands list permissions; they do not execute the power operations. Do not test by running `sudo -n /usr/bin/systemctl reboot` or `sudo -n /usr/bin/systemctl poweroff` unless you intend to trigger them.
+
+4. Make sure the current `server.py` and `index.html` are deployed to `/home/kiosk/songkiosk` (see [step 3](#3-transfer-the-runtime-files)), then restart and inspect the service:
+
+   ```bash
+   sudo systemctl restart songkiosk.service
+   sudo systemctl status songkiosk.service
+   ```
+
+Reboot and shutdown are guarded by the shared admin PIN session and require a second tap in the UI. Sleep only blacks out the browser screen; it does not power down the display hardware, and audio plus the server continue running. Waking requires the admin PIN.
+
+## 7. Smoke-test the kiosk
+
+On the Pi's touchscreen, verify:
+
+1. The splash transitions to the startup PIN gate and then to the song screen.
+2. A song request appears in the queue and starts when FPP is idle.
+3. Duplicate songs and a full queue are rejected with a message.
+4. If FPP is temporarily unavailable, the status banner appears. If a playlist start fails, the song stays queued and the server retries after a delay.
+5. Admin unlock, volume, queue controls, and screen sleep work as expected.
+6. Open Playlist Manager by tapping the Now playing panel, then Up next twice, then Now playing again, all within five seconds. Confirm a keypad digit updates its dot and Cancel closes the keypad; repeat the sequence, enter the admin PIN, then add/remove/reorder playlists and save. Confirm the home-screen buttons update and the arrangement remains after restarting the service.
+7. Reboot/shutdown controls are available only after completing [step 6](#6-set-up-the-power-controls-optional). Do not test these controls unless you intend to power-cycle the Pi.
+
+The playlist button selection and order are stored in `playlist_config.json`; do not overwrite this file when updating the kiosk. The queue and PIN lockout/session state are in memory. A service restart clears queued songs and active admin tokens. The kiosk is intentionally not accessible from phones or other LAN computers. FPP authentication currently uses HTTP Basic Auth over HTTP, so only use it on a trusted/isolated local network.
+
+## Updating an existing installation
+
+1. Keep the existing protected `/etc/songkiosk.env`; do not overwrite it with a project copy.
+2. Run the tests on the development machine.
+3. Transfer and overwrite `server.py`, `index.html`, `startup.html`, `kiosk-start.sh`, and the logo. Preserve the existing `playlist_config.json`; it contains the selected home-screen playlists and their order.
+4. Reapply executable permission to `kiosk-start.sh` if necessary.
+5. Restart `songkiosk.service`, check its status and logs, then complete the smoke test above.
+6. Install the service unit and run `daemon-reload` only if `songkiosk.service` itself changed.
