@@ -43,6 +43,6 @@ Before starting the updated service, make sure `/etc/songkiosk.env` contains the
    sudo systemctl status songkiosk.service
    ```
 
-Reboot and shutdown are guarded by the shared admin PIN session and require a second tap in the UI. Sleep only blacks out the browser screen; it does not power down the display hardware, and audio plus the server continue running. Waking requires the admin PIN.
+Reboot and shutdown are guarded by the shared admin PIN session and require a second tap in the UI. Sleep displays an animated Falcon Christmas screensaver in the browser; it does not power down the display hardware, and audio plus the server continue running. Tap the screen and enter the admin PIN to wake.
 
 Each Chromium page load also shows a startup PIN gate using the same six-digit PIN. Passing it reveals the song screen but does not unlock the admin menu; opening that menu still requires a separate PIN entry.
