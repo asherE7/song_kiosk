@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Song kiosk server: serves the touch page and manages FPP with a PIN-protected admin menu."""
+import datetime
+import hashlib
 import hmac
+import ipaddress
 import json
 import os
+import re
 import secrets
 import subprocess
 import threading
@@ -20,6 +24,7 @@ ADMIN_PIN = os.environ.get("ADMIN_PIN")
 HOST = "127.0.0.1"                 # kiosk API is intended for this Pi only
 PORT = 8080                       # port this kiosk server listens on
 MAX_QUEUE = 8                     # most songs that can wait in the queue
+PIN_PROMPT_TIMEOUT_SECONDS = 30
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_HTTP_WORKERS = 16
 HTTP_REQUEST_TIMEOUT = 10
@@ -48,16 +53,226 @@ SONGS = [
 POLL_SECONDS = 1.5
 HERE = Path(__file__).resolve().parent
 PLAYLIST_CONFIG_PATH = HERE / "playlist_config.json"
+SETTINGS_PATH = HERE / "settings.json"
+PIN_CONFIG_PATH = HERE / "admin_pin.json"
+TIME_HELPER_PATH = "/usr/local/sbin/songkiosk_time_control.py"
+PIN_HASH_ITERATIONS = 300000
+DEFAULT_SETTINGS = {
+    "max_queue": MAX_QUEUE,
+    "volume_min": VOLUME_MIN,
+    "volume_max": VOLUME_MAX,
+    "volume_step": VOLUME_STEP,
+    "idle_timeout_seconds": PIN_PROMPT_TIMEOUT_SECONDS,
+}
+settings = dict(DEFAULT_SETTINGS)
+admin_pin_hash = None
 playlist_items = [dict(song) for song in SONGS]
 TITLES = {s["playlist"]: s["title"] for s in SONGS}
 
 lock = threading.Lock()
+settings_io_lock = threading.Lock()
 queue = []
 latest = {"ok": False, "status": "unknown", "playlist": None, "volume": None,
           "queue_error": None}
 tokens = {}          # unlock token -> (time it expires, scope)
 pin_state = {"fails": 0, "locked_until": 0.0}
 flags = {"paused": False}   # True while the queue is on hold
+
+
+def atomic_write_json(value, path, mode=None):
+    path = Path(path)
+    temp_path = path.with_name(path.name + ".tmp")
+    try:
+        descriptor = os.open(
+            str(temp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            mode if mode is not None else 0o666)
+        if mode is not None:
+            os.chmod(temp_path, mode)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as config_file:
+            json.dump(value, config_file, ensure_ascii=False, indent=2)
+            config_file.write("\n")
+        os.replace(str(temp_path), str(path))
+    except OSError:
+        try:
+            temp_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def validate_settings(value):
+    if not isinstance(value, dict):
+        raise ValueError("Settings must be an object.")
+    if set(value) != set(DEFAULT_SETTINGS):
+        raise ValueError("Settings have missing or unexpected fields.")
+
+    integer_ranges = {
+        "max_queue": (1, 50),
+        "volume_min": (0, 99),
+        "volume_max": (1, 100),
+        "volume_step": (1, 100),
+        "idle_timeout_seconds": (5, 600),
+    }
+    normalized = {}
+    for key, (minimum, maximum) in integer_ranges.items():
+        number = value[key]
+        if isinstance(number, bool) or not isinstance(number, int) or not minimum <= number <= maximum:
+            raise ValueError("%s must be an integer from %d to %d." % (key, minimum, maximum))
+        normalized[key] = number
+    if normalized["volume_min"] >= normalized["volume_max"]:
+        raise ValueError("volume_min must be less than volume_max.")
+    if ((normalized["volume_max"] - normalized["volume_min"]) %
+            normalized["volume_step"]):
+        raise ValueError("volume_step must divide the volume range evenly.")
+
+    return normalized
+
+
+def validate_time_settings(value):
+    expected = {
+        "timezone", "ntp_server", "kiosk_ntp_enabled", "kiosk_local_time",
+    }
+    if not isinstance(value, dict) or set(value) != expected:
+        raise ValueError("Time settings have missing or unexpected fields.")
+    timezone = value["timezone"]
+    if (not isinstance(timezone, str) or len(timezone) > 128 or
+            not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_.+-]+)*", timezone) or
+            ".." in timezone.split("/")):
+        raise ValueError("timezone must be a valid time-zone identifier.")
+    ntp_server = value["ntp_server"]
+    if not isinstance(ntp_server, str) or len(ntp_server) > 253:
+        raise ValueError("ntp_server must be a hostname or IP address.")
+    if ntp_server:
+        try:
+            ipaddress.ip_address(ntp_server)
+        except ValueError:
+            labels = ntp_server.rstrip(".").split(".")
+            if (not labels or any(
+                    not re.fullmatch(
+                        r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                    for label in labels)):
+                raise ValueError("ntp_server must be a hostname or IP address.")
+    if not isinstance(value["kiosk_ntp_enabled"], bool):
+        raise ValueError("kiosk_ntp_enabled must be a boolean.")
+    if value["kiosk_ntp_enabled"] and not ntp_server:
+        raise ValueError("Set an NTP server before enabling synchronization.")
+    local_time = value["kiosk_local_time"]
+    if not isinstance(local_time, str):
+        raise ValueError("Enter a manual date and time for the kiosk.")
+    if not value["kiosk_ntp_enabled"] or local_time:
+        try:
+            datetime.datetime.strptime(local_time, "%Y-%m-%dT%H:%M")
+        except ValueError as exc:
+            raise ValueError("Enter a valid manual date and time for the kiosk.") from exc
+    return dict(value)
+
+
+def apply_settings(value):
+    global settings, MAX_QUEUE, VOLUME_MIN, VOLUME_MAX, VOLUME_STEP
+    normalized = validate_settings(value)
+    with lock:
+        settings = normalized
+        MAX_QUEUE = normalized["max_queue"]
+        VOLUME_MIN = normalized["volume_min"]
+        VOLUME_MAX = normalized["volume_max"]
+        VOLUME_STEP = normalized["volume_step"]
+    return dict(normalized)
+
+
+def load_settings(path=None):
+    path = Path(path) if path is not None else Path(SETTINGS_PATH)
+    try:
+        contents = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        normalized = validate_settings(DEFAULT_SETTINGS)
+        atomic_write_json(normalized, path)
+    else:
+        try:
+            normalized = validate_settings(json.loads(contents))
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValueError("Invalid settings at %s: %s" % (path, exc)) from exc
+    return apply_settings(normalized)
+
+
+def save_settings(value, path=None):
+    normalized = validate_settings(value)
+    with settings_io_lock:
+        atomic_write_json(normalized, path if path is not None else SETTINGS_PATH)
+        return apply_settings(normalized)
+
+
+def validate_admin_pin(pin):
+    if not isinstance(pin, str) or len(pin) != 6 or not pin.isascii() or not pin.isdigit():
+        raise ValueError("PIN must contain six digits.")
+    if pin in {"100713", "123456", "000000"}:
+        raise ValueError("Choose a PIN that is not a known default.")
+
+
+def make_pin_hash(pin):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", pin.encode("ascii"), salt, PIN_HASH_ITERATIONS)
+    return {
+        "algorithm": "pbkdf2_sha256",
+        "iterations": PIN_HASH_ITERATIONS,
+        "salt": salt.hex(),
+        "digest": digest.hex(),
+    }
+
+
+def validate_pin_hash(value):
+    if not isinstance(value, dict) or set(value) != {
+            "algorithm", "iterations", "salt", "digest"}:
+        raise ValueError("PIN configuration is malformed.")
+    if value["algorithm"] != "pbkdf2_sha256":
+        raise ValueError("PIN configuration uses an unsupported algorithm.")
+    iterations = value["iterations"]
+    if isinstance(iterations, bool) or not isinstance(iterations, int) or not 100000 <= iterations <= 1000000:
+        raise ValueError("PIN configuration has invalid hash parameters.")
+    salt = value["salt"]
+    digest = value["digest"]
+    if (not isinstance(salt, str) or not re.fullmatch(r"[0-9a-f]{32}", salt) or
+            not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ValueError("PIN configuration is malformed.")
+    return dict(value)
+
+
+def load_admin_pin_config(path=None):
+    global admin_pin_hash
+    path = Path(path) if path is not None else Path(PIN_CONFIG_PATH)
+    try:
+        contents = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        admin_pin_hash = None
+    else:
+        try:
+            admin_pin_hash = validate_pin_hash(json.loads(contents))
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValueError("Invalid admin PIN configuration at %s: %s" % (path, exc)) from exc
+    return admin_pin_hash
+
+
+def verify_admin_pin(pin):
+    if not isinstance(pin, str):
+        return False
+    if admin_pin_hash is None:
+        return isinstance(ADMIN_PIN, str) and hmac.compare_digest(
+            pin.encode("utf-8"), ADMIN_PIN.encode("utf-8"))
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", pin.encode("utf-8"), bytes.fromhex(admin_pin_hash["salt"]),
+        admin_pin_hash["iterations"]).hex()
+    return hmac.compare_digest(digest, admin_pin_hash["digest"])
+
+
+def change_admin_pin(new_pin, path=None):
+    global admin_pin_hash
+    validate_admin_pin(new_pin)
+    pin_hash = make_pin_hash(new_pin)
+    atomic_write_json(pin_hash, path if path is not None else PIN_CONFIG_PATH, mode=0o600)
+    with lock:
+        admin_pin_hash = pin_hash
+        tokens.clear()
+        pin_state.update(fails=0, locked_until=0.0)
 
 
 def normalize_playlist_items(items):
@@ -83,18 +298,7 @@ def normalize_playlist_items(items):
 
 def write_playlist_config(items, path=None):
     path = Path(path) if path is not None else Path(PLAYLIST_CONFIG_PATH)
-    temp_path = path.with_name(path.name + ".tmp")
-    try:
-        with temp_path.open("w", encoding="utf-8") as config_file:
-            json.dump(items, config_file, ensure_ascii=False, indent=2)
-            config_file.write("\n")
-        os.replace(str(temp_path), str(path))
-    except OSError:
-        try:
-            temp_path.unlink()
-        except FileNotFoundError:
-            pass
-        raise
+    atomic_write_json(items, path)
 
 
 def apply_playlist_items(items):
@@ -145,11 +349,11 @@ def get_fpp_playlist_names():
 def check_config():
     if not FPP_USERNAME or not FPP_PASSWORD:
         raise SystemExit("Set FPP_USERNAME and FPP_PASSWORD environment variables before starting.")
-    if not (isinstance(ADMIN_PIN, str) and len(ADMIN_PIN) == 6 and
-            ADMIN_PIN.isascii() and ADMIN_PIN.isdigit()):
-        raise SystemExit("Set ADMIN_PIN to a six-digit value in /etc/songkiosk.env.")
-    if ADMIN_PIN in {"100713", "123456", "000000"}:
-        raise SystemExit("ADMIN_PIN is a known default/weak value. Choose a different six-digit PIN.")
+    if admin_pin_hash is None:
+        try:
+            validate_admin_pin(ADMIN_PIN)
+        except ValueError as exc:
+            raise SystemExit("Set ADMIN_PIN to a private six-digit value in /etc/songkiosk.env: %s" % exc)
     if not (0 <= VOLUME_MIN < VOLUME_MAX <= 100 and VOLUME_STEP > 0):
         raise SystemExit("Check VOLUME_MIN, VOLUME_MAX and VOLUME_STEP.")
 
@@ -172,6 +376,83 @@ def fpp_opener():
 def fpp_request(path):
     with fpp_opener().open(FPP_URL + path, timeout=4) as resp:
         return resp.read().decode("utf-8", "replace")
+
+
+def call_kiosk_time_helper(request):
+    command = ["/usr/bin/sudo", "-n", TIME_HELPER_PATH]
+    try:
+        response = subprocess.run(
+            command, input=json.dumps(request), check=False, timeout=30,
+            capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("Could not run the kiosk time helper") from exc
+    try:
+        result = json.loads(response.stdout)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise RuntimeError("Kiosk time helper returned invalid data") from exc
+    if (response.returncode != 0 or not isinstance(result, dict) or
+            result.get("ok") is not True):
+        message = result.get("message") if isinstance(result, dict) else None
+        raise RuntimeError(message or "Kiosk time helper failed")
+    if not isinstance(result.get("time"), dict):
+        raise RuntimeError("Kiosk time helper returned invalid data")
+    return result["time"]
+
+
+def get_fpp_setting(name):
+    result = json.loads(fpp_request("/api/settings/" + name))
+    if not isinstance(result, dict) or "value" not in result:
+        raise ValueError("FPP returned an invalid setting")
+    return result["value"]
+
+
+def set_fpp_setting(name, value):
+    request = urllib.request.Request(
+        FPP_URL + "/api/settings/" + name,
+        data=value.encode("utf-8"),
+        headers={"Content-Type": "text/plain; charset=utf-8"},
+        method="PUT",
+    )
+    with fpp_opener().open(request, timeout=8) as response:
+        result = json.loads(response.read().decode("utf-8", "replace"))
+    if not isinstance(result, dict) or result.get("status") != "OK":
+        raise ValueError("FPP did not apply the setting")
+
+
+def read_time_settings():
+    kiosk_time = call_kiosk_time_helper({"action": "status"})
+    timezone = get_fpp_setting("TimeZone")
+    ntp_server = get_fpp_setting("ntpServer")
+    use_ntp_from_dhcp = get_fpp_setting("UseNTPFromDHCP")
+    if not isinstance(timezone, str) or not isinstance(ntp_server, str):
+        raise ValueError("FPP returned invalid time settings")
+    if not isinstance(kiosk_time, dict) or not isinstance(kiosk_time.get("ntp_enabled"), bool):
+        raise ValueError("Kiosk time helper returned invalid status")
+    if not isinstance(kiosk_time.get("timezone"), str) or not isinstance(kiosk_time.get("ntp_server"), str):
+        raise ValueError("Kiosk time helper returned invalid status")
+    if not isinstance(kiosk_time.get("local_time"), str):
+        raise ValueError("Kiosk time helper returned invalid status")
+    if str(use_ntp_from_dhcp).lower() not in ("0", "1", "false", "true"):
+        raise ValueError("FPP returned invalid DHCP NTP setting")
+    result = {
+        "timezone": timezone,
+        "ntp_server": ntp_server,
+        "kiosk_ntp_enabled": kiosk_time["ntp_enabled"],
+        "kiosk_local_time": kiosk_time["local_time"],
+        "fpp_ntp_enabled": True,
+        "fpp_ntp_from_dhcp": str(use_ntp_from_dhcp).lower() in ("1", "true"),
+        "settings_differ": (
+            kiosk_time["timezone"] != timezone or
+            kiosk_time["ntp_server"] != ntp_server
+        ),
+    }
+    validate_time_settings({
+        "timezone": result["timezone"],
+        "ntp_server": result["ntp_server"],
+        "kiosk_ntp_enabled": result["kiosk_ntp_enabled"],
+        "kiosk_local_time": result["kiosk_local_time"],
+    })
+    return result
 
 
 def set_fpp_volume(vol):
@@ -263,12 +544,12 @@ def try_unlock(pin, scope):
     """Check the shared PIN for startup access or an admin session."""
     if scope not in ("admin", "startup"):
         return {"ok": False, "message": "Bad request"}, 400
-    now = time.time()
+    now = time.monotonic()
     with lock:
         if now < pin_state["locked_until"]:
             wait = int(pin_state["locked_until"] - now) + 1
             return {"ok": False, "message": "Too many tries. Wait %d seconds." % wait}, 429
-        if hmac.compare_digest(str(pin).encode("utf-8"), ADMIN_PIN.encode("utf-8")):
+        if verify_admin_pin(pin):
             pin_state["fails"] = 0
             for t in [t for t, (exp, _) in tokens.items() if exp <= now]:
                 del tokens[t]
@@ -279,6 +560,7 @@ def try_unlock(pin, scope):
             tokens[token] = (now + seconds, scope)
             reply = {"ok": True, "token": token, "seconds": seconds, "scope": scope}
             reply.update(min=VOLUME_MIN, max=VOLUME_MAX, step=VOLUME_STEP,
+                         idle_timeout=settings["idle_timeout_seconds"],
                          volume=latest["volume"])
             return reply, 200
         pin_state["fails"] += 1
@@ -295,7 +577,7 @@ def try_unlock(pin, scope):
 def token_ok(token, scope):
     if not isinstance(token, str):
         return False
-    now = time.time()
+    now = time.monotonic()
     with lock:
         entry = tokens.get(token)
         if entry is None:
@@ -311,7 +593,7 @@ def consume_token(token, scope):
     """Validate and invalidate a one-time authorization token atomically."""
     if not isinstance(token, str):
         return False
-    now = time.time()
+    now = time.monotonic()
     with lock:
         entry = tokens.pop(token, None)
         if entry is None:
@@ -488,6 +770,16 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_playlist_manager(data, "list")
         elif path == "/api/playlist-manager/save":
             self.handle_playlist_manager(data, "save")
+        elif path == "/api/settings/read":
+            self.handle_settings(data, "read")
+        elif path == "/api/settings/save":
+            self.handle_settings(data, "save")
+        elif path == "/api/time/read":
+            self.handle_time_settings(data, "read")
+        elif path == "/api/time/save":
+            self.handle_time_settings(data, "save")
+        elif path == "/api/pin/change":
+            self.handle_pin_change(data)
         elif path == "/api/volume":
             self.handle_volume(data)
         elif path in ("/api/queue/remove", "/api/queue/clear", "/api/skip",
@@ -497,6 +789,156 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_power(data, path.rsplit("/", 1)[-1])
         else:
             self.send_error(404)
+
+    def handle_settings(self, data, action):
+        if not token_ok(data.get("token"), "admin"):
+            self.send_json({"ok": False, "locked": True, "message": "Locked"}, 403)
+            return
+        if action == "read":
+            with lock:
+                current = dict(settings)
+            self.send_json({"ok": True, "settings": current})
+            return
+        try:
+            requested = validate_settings(data.get("settings"))
+        except ValueError as exc:
+            self.send_json({"ok": False, "message": str(exc)}, 400)
+            return
+        try:
+            saved = save_settings(requested)
+        except OSError as exc:
+            print("Settings save error:", exc, flush=True)
+            self.send_json({"ok": False, "message": "Could not save settings"}, 500)
+            return
+        self.send_json({"ok": True, "settings": saved, "message": "Settings saved"})
+
+    def handle_time_settings(self, data, action):
+        if not token_ok(data.get("token"), "admin"):
+            self.send_json({"ok": False, "locked": True, "message": "Locked"}, 403)
+            return
+        if action == "read":
+            try:
+                current = read_time_settings()
+            except (OSError, RuntimeError, ValueError, TimeoutError) as exc:
+                print("Time settings read error:", exc, flush=True)
+                self.send_json({
+                    "ok": False,
+                    "message": "Could not read settings from the kiosk and FPP",
+                }, 502)
+                return
+            self.send_json({"ok": True, "time": current})
+            return
+
+        try:
+            requested = validate_time_settings(data.get("time"))
+        except ValueError as exc:
+            self.send_json({"ok": False, "message": str(exc)}, 400)
+            return
+
+        try:
+            dhcp_value = get_fpp_setting("UseNTPFromDHCP")
+            if str(dhcp_value).lower() not in ("0", "1", "false", "true"):
+                raise ValueError("FPP returned an invalid DHCP NTP setting")
+        except (OSError, ValueError, TimeoutError) as exc:
+            print("FPP time settings read error:", exc, flush=True)
+            self.send_json({
+                "ok": False,
+                "message": "Could not verify the FPP NTP settings; no time settings were changed",
+            }, 502)
+            return
+
+        try:
+            set_fpp_setting("TimeZone", requested["timezone"])
+        except (OSError, ValueError, TimeoutError) as exc:
+            print("FPP time-zone update error:", exc, flush=True)
+            self.send_json({
+                "ok": False,
+                "message": "Could not apply the FPP time zone; the kiosk clock was not changed",
+                "applied_devices": [],
+                "failed_device": "FPP",
+            }, 502)
+            return
+        try:
+            set_fpp_setting("ntpServer", requested["ntp_server"])
+        except (OSError, ValueError, TimeoutError) as exc:
+            print("FPP NTP-server update error:", exc, flush=True)
+            self.send_json({
+                "ok": False,
+                "message": (
+                    "FPP time zone was updated, but its NTP server could not be; "
+                    "the kiosk clock was not changed"
+                ),
+                "applied_devices": ["FPP time zone"],
+                "failed_device": "FPP",
+            }, 502)
+            return
+        try:
+            kiosk_time = call_kiosk_time_helper({
+                "action": "configure",
+                "timezone": requested["timezone"],
+                "ntp_server": requested["ntp_server"],
+                "ntp_enabled": requested["kiosk_ntp_enabled"],
+                "local_time": requested["kiosk_local_time"],
+            })
+        except RuntimeError as exc:
+            print("Kiosk time settings update error:", exc, flush=True)
+            self.send_json({
+                "ok": False,
+                "message": "FPP time settings were applied, but the kiosk clock could not be updated",
+                "applied_devices": ["FPP"],
+                "failed_device": "kiosk",
+            }, 502)
+            return
+
+        result = {
+            "timezone": requested["timezone"],
+            "ntp_server": requested["ntp_server"],
+            "kiosk_ntp_enabled": requested["kiosk_ntp_enabled"],
+            "kiosk_local_time": kiosk_time.get("local_time", requested["kiosk_local_time"]),
+            "fpp_ntp_enabled": True,
+            "fpp_ntp_from_dhcp": str(dhcp_value).lower() in ("1", "true"),
+            "settings_differ": False,
+        }
+        message = "Time settings applied to the kiosk and FPP"
+        if result["fpp_ntp_from_dhcp"]:
+            message += "; FPP's DHCP NTP server may override the shared server"
+        self.send_json({
+            "ok": True,
+            "time": result,
+            "message": message,
+        })
+
+    def handle_pin_change(self, data):
+        token = data.get("token")
+        if not token_ok(token, "admin"):
+            self.send_json({"ok": False, "locked": True, "message": "Locked"}, 403)
+            return
+        new_pin = data.get("new_pin")
+        if new_pin != data.get("confirm_new_pin"):
+            self.send_json({"ok": False, "message": "New PIN entries do not match"}, 400)
+            return
+        if new_pin == data.get("current_pin"):
+            self.send_json({"ok": False, "message": "New PIN must differ from the current PIN"}, 400)
+            return
+        try:
+            validate_admin_pin(new_pin)
+        except ValueError as exc:
+            self.send_json({"ok": False, "message": str(exc)}, 400)
+            return
+        response, status = try_unlock(data.get("current_pin"), "startup")
+        if status != 200:
+            self.send_json(response, status)
+            return
+        if not token_ok(token, "admin"):
+            self.send_json({"ok": False, "locked": True, "message": "Locked"}, 403)
+            return
+        try:
+            change_admin_pin(new_pin)
+        except OSError as exc:
+            print("Admin PIN save error:", exc, flush=True)
+            self.send_json({"ok": False, "message": "Could not save the new PIN"}, 500)
+            return
+        self.send_json({"ok": True, "message": "PIN changed. Unlock with the new PIN."})
 
     def handle_playlist_manager(self, data, action):
         if not token_ok(data.get("token"), "admin"):
@@ -700,6 +1142,11 @@ class KioskHTTPServer(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
+    try:
+        load_settings()
+        load_admin_pin_config()
+    except (OSError, ValueError) as exc:
+        raise SystemExit("Settings configuration error: %s" % exc)
     check_config()
     try:
         load_playlist_config()
