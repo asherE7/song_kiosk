@@ -112,6 +112,16 @@
     main { gap: 12px; padding: 4vh 5vw; }
     img { width: min(55vw, 52vh); height: min(48vh, 55vw); }
   }
+  @media (orientation: landscape) and (max-height: 560px) {
+    main {
+      grid-template-columns: minmax(150px, 32vw) auto;
+      grid-template-rows: auto;
+      gap: clamp(16px, 4vw, 36px);
+      padding: 4vh 5vw;
+    }
+    main::before { position: absolute; top: 4vh; left: 5vw; }
+    img { width: min(42vw, 48vh); height: min(52vh, 42vw); }
+  }
   @media (prefers-reduced-motion: reduce) {
     main { animation: none; }
     .spinner { animation: none; }

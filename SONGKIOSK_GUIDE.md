@@ -337,7 +337,8 @@ On the Pi's touchscreen, verify:
 4. If FPP is temporarily unavailable, the status banner appears. If a playlist start fails, the song stays queued and the server retries after a delay.
 5. Admin unlock, volume, and queue controls work as expected. Sleep shows the animated Falcon Christmas screensaver and waking requires the admin PIN.
 6. Open Playlist Manager by tapping the Now playing panel, then Up next twice, then Now playing again, all within five seconds. Confirm a keypad digit updates its dot and Cancel closes the keypad; repeat the sequence, enter the admin PIN, then add/remove/reorder playlists and save. Confirm the home-screen buttons update and the arrangement remains after restarting the service.
-7. Reboot/shutdown controls are available only after completing [step 6](#6-set-up-the-power-controls-optional). Do not test these controls unless you intend to power-cycle the Pi.
+7. Test landscape mode by tapping Now playing, Up next, Now playing, Up next, all within five seconds. Enter the admin PIN, then confirm the layout switch within 30 seconds; otherwise it reverts automatically. Confirm the choice persists after restarting the service.
+8. Reboot/shutdown controls are available only after completing [step 6](#6-set-up-the-power-controls-optional). Do not test these controls unless you intend to power-cycle the Pi.
 
 The playlist button selection and order are stored in `playlist_config.json`; do not overwrite this file when updating the kiosk. The queue and PIN lockout/session state are in memory. A service restart clears queued songs and active admin tokens. The kiosk is intentionally not accessible from phones or other LAN computers. FPP authentication currently uses HTTP Basic Auth over HTTP, so only use it on a trusted/isolated local network.
 

@@ -9,8 +9,28 @@
   html, body { margin: 0; height: 100%; background: #0b1d12; color: #fff;
     font-family: system-ui, "Segoe UI", Roboto, Arial, sans-serif; }
   body { display: flex; flex-direction: column; padding: 16px; gap: 14px; }
-  #kioskScreen { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 14px;
-    transition: opacity .28s ease, transform .28s ease; }
+  #kioskScreen {
+    display: grid;
+    flex: 1;
+    min-height: 0;
+    grid-template-columns: 280px 1fr;
+    grid-template-rows: auto auto auto 1fr auto;
+    grid-template-areas:
+      "title title"
+      "banner banner"
+      "now grid"
+      "queue grid"
+      "admin grid";
+    gap: clamp(6px, 1vh, 10px);
+    transition: opacity .28s ease, transform .28s ease;
+  }
+  h1 { grid-area: title; }
+  #banner { grid-area: banner; }
+  #now { grid-area: now; }
+  #queue { grid-area: queue; }
+  #admin { grid-area: admin; }
+  #grid { grid-area: grid; }
+  #statusRail { display: contents; }
   #kioskScreen.is-startup-locked { opacity: 0; transform: translateY(12px); }
   h1 { margin: 0; text-align: center; font-size: 40px; color: #ffd76a; }
   #banner { display: none; background: #8a1c1c; padding: 10px; border-radius: 12px;
@@ -22,7 +42,7 @@
     gap: 12px; align-content: start; }
   button { font: inherit; font-size: 32px; font-weight: 700; min-height: 110px;
     padding: 12px; border: 0; border-radius: 18px; background: #c8312f; color: #fff;
-    box-shadow: 0 4px 0 #7d1b1a; }
+    box-shadow: 0 4px 0 #7d1b1a; text-align: center; }
   button:active { transform: translateY(3px); box-shadow: 0 1px 0 #7d1b1a; }
   button:disabled { opacity: .5; }
   button.quiet { background: #2b4a39; box-shadow: 0 4px 0 #17291f; min-height: 70px;
@@ -119,7 +139,7 @@
   .row2 { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 10px; }
   #qNow { font-size: 24px; margin-bottom: 8px; }
   #qNow small { display: block; color: #9fd8b2; font-size: 18px; }
-  #qList { display: grid; gap: 8px; margin: 10px 0; max-height: 38vh; overflow-y: auto; }
+  #qList { display: grid; gap: 8px; margin: 10px 0; }
   .qrow { display: flex; align-items: center; justify-content: space-between; gap: 10px;
     background: #0b1d12; border-radius: 14px; padding: 8px 8px 8px 16px; font-size: 24px;
     text-align: left; }
@@ -128,6 +148,14 @@
   .row3 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .hint { font-size: 18px; color: #9fd8b2; margin: 8px 0 0; }
   .menuActions { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .row2, .menuActions, .row3 { justify-items: center; }
+  .row2 button, .menuActions button, .row3 button { width: min(100%, 360px); }
+  .row2 > button:only-child { grid-column: 1 / -1; }
+  #clearBtn {
+    display: block;
+    width: min(100%, 360px);
+    margin-inline: auto;
+  }
   .settingsGrid { display: grid; grid-template-columns: 1fr; gap: 10px; text-align: left; }
   .settingsSubhead { margin: 18px 0 8px; color: var(--amber-400); font-size: 22px; text-align: left; }
   .formField { display: grid; gap: 5px; color: #c5d5c4; font-size: 16px; font-weight: 650; }
@@ -192,7 +220,7 @@
   #valueEditorActions { grid-template-columns: 1fr 1fr; }
   .pmSection { margin-top: 16px; text-align: left; }
   .pmSection h3 { margin: 0 0 8px; color: var(--forest-800); font-size: 19px; }
-  .pmList { display: grid; gap: 8px; max-height: 25vh; overflow-y: auto; }
+  .pmList { display: grid; gap: 8px; }
   .pm-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto;
     align-items: center; gap: 6px; padding: 8px; border: 1px solid #e0e5d9;
     border-radius: 12px; background: #f1f3eb; text-align: left; }
@@ -234,14 +262,15 @@
     min-height: 100vh;
     min-height: 100dvh;
     align-items: center;
-    padding: clamp(12px, 2.4vw, 32px);
-    gap: clamp(10px, 1.5vh, 16px);
+    padding: clamp(10px, 2vw, 24px);
+    gap: clamp(8px, 1.2vh, 12px);
+    overflow: hidden;
     background:
       radial-gradient(ellipse at 50% -18%, rgba(80, 119, 83, .4), transparent 58%),
       linear-gradient(145deg, #19382a 0%, var(--forest-950) 62%);
   }
   #kioskScreen {
-    width: min(100%, 1120px);
+    width: min(100%, 1440px);
     min-width: 0;
     align-self: center;
     margin: 0 auto;
@@ -249,7 +278,7 @@
   }
   h1 {
     color: var(--cream-100);
-    font-size: clamp(30px, 4vw, 46px);
+    font-size: clamp(20px, 2.6vw, 28px);
     font-weight: 750;
     letter-spacing: -.035em;
     line-height: 1.05;
@@ -280,8 +309,8 @@
   }
   #now {
     border-left: 4px solid var(--amber-400);
-    padding: 14px 20px;
-    font-size: clamp(21px, 2.8vw, 28px);
+    padding: 8px 12px;
+    font-size: clamp(15px, 1.8vw, 20px);
     font-weight: 650;
     overflow-wrap: anywhere;
   }
@@ -295,7 +324,9 @@
   #grid {
     width: 100%;
     min-width: 0;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    grid-auto-rows: auto;
+    align-content: start;
     gap: 12px;
     padding: 2px 3px 6px;
     scrollbar-color: var(--forest-700) transparent;
@@ -328,12 +359,13 @@
   }
   button:disabled { opacity: .48; cursor: not-allowed; }
   #grid button {
-    min-height: 104px;
+    height: auto;
+    min-height: 72px;
     border: 1px solid rgba(239, 216, 164, .2);
-    border-radius: 20px;
+    border-radius: 14px;
     background: linear-gradient(145deg, #37694a, #28563b);
-    box-shadow: 0 5px 0 #1b3929, 0 12px 24px rgba(0, 0, 0, .16);
-    font-size: clamp(23px, 3vw, 32px);
+    box-shadow: 0 3px 0 #1b3929, 0 8px 16px rgba(0, 0, 0, .16);
+    font-size: clamp(16px, 2vw, 20px);
   }
   #grid button.song-entering {
     animation: song-slide-in .28s cubic-bezier(.2, .75, .25, 1) both;
@@ -361,10 +393,10 @@
     font-size: 17px;
   }
   #queue {
-    min-height: 64px;
-    padding: 11px 17px;
-    font-size: clamp(16px, 2vw, 20px);
-    line-height: 1.4;
+    min-height: 0;
+    padding: 8px 12px;
+    font-size: clamp(13px, 1.6vw, 16px);
+    line-height: 1.3;
     overflow-wrap: anywhere;
   }
   #queue small { margin-bottom: 2px; }
@@ -382,8 +414,6 @@
   #queueList {
     display: grid;
     gap: 6px;
-    max-height: 28vh;
-    overflow-y: auto;
     margin: 10px 0 0;
     padding-left: 32px;
   }
@@ -545,7 +575,7 @@
     overflow-wrap: anywhere;
   }
   #qNow small { color: #718576; font-size: 12px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
-  #qList { max-height: 32vh; scrollbar-color: #9eaf9d transparent; }
+  #qList { scrollbar-color: #9eaf9d transparent; }
   .qrow {
     border: 1px solid #e5e6db;
     border-radius: 14px;
@@ -727,17 +757,182 @@
   }
   @media (orientation: landscape) and (max-height: 650px) {
     body { justify-content: center; }
-    #kioskScreen {
-      flex: 0 1 auto;
-      max-height: 100%;
-      justify-content: center;
+    #kioskScreen { flex: 1; min-height: 0; max-height: 100%; }
+    #grid { flex: 1; max-height: none; }
+    #modal, #landscapeConfirm { padding: 8px; }
+    #modal .panel, #landscapeConfirm .panel {
+      max-height: calc(100dvh - 16px);
+      overflow: hidden;
+      padding: 12px 16px;
+      border-radius: 18px;
     }
-    #grid {
-      flex: 0 1 auto;
-      max-height: 45vh;
-      align-content: center;
+    #modal .panel h2, #landscapeConfirm .panel h2 {
+      margin-bottom: 8px;
+      font-size: clamp(22px, 3vw, 28px);
     }
+    #modal button.quiet, #landscapeConfirm button.quiet {
+      min-height: 44px;
+      font-size: clamp(14px, 1.8vw, 18px);
+    }
+    #modal .row2, #landscapeConfirm .row2 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+      margin-top: 8px;
+    }
+    #keys button { min-height: 48px; }
+    #pinMsg,
+    #pinChangePane .formMsg:not(:empty) {
+      max-height: 2.5em;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+    #volNum { margin: 0; font-size: clamp(44px, 9vh, 60px); }
+    #sliderWrap { margin: 8px 0; }
+    #volRow { gap: 8px; margin-top: 6px; }
+    #volRow button { min-height: 48px; font-size: 34px; }
+    #modal input[type=range] { margin: 8px 0; }
+    #settingsPane, #playlistPane {
+      width: min(94vw, 920px);
+      max-width: none;
+    }
+    #settingsPane {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: start;
+      gap: 6px 14px;
+    }
+    #settingsPane > h2, #settingsPane > .row2 { grid-column: 1 / -1; }
+    #settingsPane .settingsSection { min-width: 0; }
+    #settingsPane .settingsGrid { gap: 5px 10px; }
+    #settingsPane .basicSettingsGrid,
+    #settingsPane .timeSettingsGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #settingsPane .formField { gap: 3px; font-size: 13px; }
+    #settingsPane .formField input { min-height: 38px; padding: 5px 8px; font-size: 16px; }
+    #settingsPane .checkField { gap: 6px; font-size: 13px; }
+    #settingsPane .checkField input { width: 20px; height: 20px; min-height: 20px; }
+    #settingsPane .settingsSubhead { margin: 8px 0 4px; font-size: 18px; }
+    #settingsPane #timeConfigNote { margin: 5px 0 0; font-size: 12px; line-height: 1.25; }
+    #settingsPane .row2 {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+      margin-top: 4px;
+    }
+    #settingsPane .row2 button {
+      width: 100%;
+      min-height: 42px;
+      padding: 4px 6px;
+      font-size: clamp(12px, 1.3vw, 15px);
+    }
+    #qNow { padding: 8px 10px; font-size: 16px; }
+    #queuePane { width: min(94vw, 920px); max-width: none; }
+    #qList { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin: 6px 0; }
+    .qrow { gap: 6px; padding: 4px 6px; font-size: 14px; }
+    .qrow .small { min-height: 40px; padding: 4px 8px; font-size: 12px; }
+    #queuePane .row3 button { min-height: 44px; font-size: 14px; }
+    #queuePane .hint { font-size: 12px; }
+    #qList .qrow { min-width: 0; }
+    #playlistPane {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 14px;
+    }
+    #playlistPane > h2, #playlistPane > #pmMsg, #playlistPane > #pmCount,
+    #playlistPane > .row2 { grid-column: 1 / -1; }
+    #playlistPane .pmSection { min-width: 0; margin-top: 4px; }
+    #playlistPane .pmSection h3 { margin-bottom: 4px; font-size: 15px; }
+    #playlistPane .pmList { max-height: none; gap: 4px; }
+    #playlistPane .pm-row { gap: 4px; padding: 4px; }
+    #playlistPane .pm-row span {
+      display: -webkit-box;
+      overflow: hidden;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+    #playlistPane .pm-row button { min-height: 40px; padding: 4px 7px; font-size: 12px; }
+    .pager { gap: 6px; margin-top: 4px; font-size: 13px; }
+    .pager button { min-height: 40px; padding: 4px 10px; font-size: 13px; }
+    #queueList { gap: 2px; margin-top: 5px; padding-left: 22px; font-size: 12px; }
+    #queueList li { padding: 3px 6px; }
+    #queuePane .count, #playlistPane .count { margin: 4px 0 0; font-size: 13px; }
   }
+  @media (orientation: landscape) and (max-height: 500px) {
+    #queuePane .qrow .small { min-height: 36px; padding: 2px 6px; }
+    #queuePane .row3 button,
+    #queuePane #clearBtn,
+    #queuePane .row2 button { min-height: 40px; padding: 4px 8px; }
+    #queuePane .row2 { margin-top: 4px; }
+    #queuePane #qNow { margin-bottom: 4px; padding: 6px 8px; }
+    #queuePane #holdHint { margin-top: 4px; }
+    #queuePane #qList { gap: 4px; margin: 4px 0; }
+  }
+
+  #landscapeConfirm {
+    position: fixed;
+    inset: 0;
+    z-index: 25;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: clamp(12px, 3vw, 28px);
+    background: rgba(8, 20, 14, .82);
+    backdrop-filter: blur(9px);
+    -webkit-backdrop-filter: blur(9px);
+  }
+  #landscapeConfirm .panel { width: min(100%, 520px); }
+  #landscapeCountdown { color: var(--forest-800); font-weight: 700; text-align: center; }
+
+  html.is-landscape-mode body { padding: 10px clamp(12px, 2vw, 20px); gap: 8px; }
+  html.is-landscape-mode #kioskScreen {
+    max-width: 1280px;
+    height: 100%;
+    grid-template-columns: clamp(220px, 24vw, 300px) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas:
+      "title title"
+      "banner banner"
+      "rail grid";
+  }
+  html.is-landscape-mode #statusRail {
+    grid-area: rail;
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+    gap: 8px;
+  }
+  html.is-landscape-mode #now,
+  html.is-landscape-mode #queue,
+  html.is-landscape-mode #admin { grid-area: auto; }
+  html.is-landscape-mode #admin { margin-top: auto; }
+  html.is-landscape-mode h1 { font-size: clamp(22px, 2.4vw, 28px); }
+  html.is-landscape-mode h1::before { margin-bottom: 4px; }
+  html.is-landscape-mode #grid {
+    height: 100%;
+    max-height: none;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(72px, 1fr);
+    align-content: stretch;
+  }
+  html.is-landscape-mode #grid button {
+    min-height: 72px;
+  }
+  html.is-landscape-mode #now { padding: 8px 14px; }
+  html.is-landscape-mode #queue { min-height: 52px; padding: 7px 13px; }
+  html.is-landscape-mode #menuBtn { min-height: 50px; }
+  .pager {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 6px;
+    color: var(--forest-800);
+  }
+  .pager:empty { display: none; }
+  .pager button {
+    min-width: 68px;
+    min-height: 42px;
+    padding: 6px 10px;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       scroll-behavior: auto !important;
@@ -756,16 +951,19 @@
   <main id="kioskScreen" class="is-startup-locked" inert>
   <h1>Pick a Song</h1>
   <div id="banner" role="alert" aria-live="assertive"></div>
-  <div id="now"><small>Now playing</small><span id="nowText">Nothing yet</span></div>
-  <div id="grid"></div>
-  <details id="queue">
-    <summary><small>Up next</small><span id="queueText">Queue is empty</span></summary>
-    <ol id="queueList" aria-label="All songs in the queue"></ol>
-    <p id="queueEmpty" hidden>Queue is empty</p>
-  </details>
-  <div id="admin">
-    <button id="menuBtn" class="quiet">Menu</button>
+  <div id="statusRail">
+    <div id="now"><small>Now playing</small><span id="nowText">Nothing yet</span></div>
+    <details id="queue">
+      <summary><small>Up next</small><span id="queueText">Queue is empty</span></summary>
+      <ol id="queueList" aria-label="All songs in the queue"></ol>
+      <div id="queuePager" class="pager"></div>
+      <p id="queueEmpty" hidden>Queue is empty</p>
+    </details>
+    <div id="admin">
+      <button id="menuBtn" class="quiet">Menu</button>
+    </div>
   </div>
+  <div id="grid"></div>
   </main>
   <div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
@@ -792,46 +990,50 @@
 
     <div class="panel" id="settingsPane" style="display:none" inert aria-hidden="true">
       <h2>Settings</h2>
-      <div id="settingsMsg" class="formMsg" role="status" aria-live="polite"></div>
-      <p class="hint">Tap any value to enter it using the on-screen keypad.</p>
-      <div class="settingsGrid">
-        <label class="formField">Maximum queued songs
-          <input id="settingQueueMax" type="number" min="1" max="50" step="1" inputmode="none" readonly>
-        </label>
-        <label class="formField">Minimum volume
-          <input id="settingVolumeMin" type="number" min="0" max="99" step="1" inputmode="none" readonly>
-        </label>
-        <label class="formField">Maximum volume
-          <input id="settingVolumeMax" type="number" min="1" max="100" step="1" inputmode="none" readonly>
-        </label>
-        <label class="formField">Volume step
-          <input id="settingVolumeStep" type="number" min="1" max="100" step="1" inputmode="none" readonly>
-        </label>
-        <label class="formField">Admin menu locks after inactivity (seconds)
-          <input id="settingIdleTimeout" type="number" min="5" max="600" step="1" inputmode="none" readonly>
-        </label>
+      <div id="settingsBasicSection" class="settingsSection">
+        <div id="settingsMsg" class="formMsg" role="status" aria-live="polite"></div>
+        <p class="hint">Tap any value to enter it using the on-screen keypad.</p>
+        <div class="settingsGrid basicSettingsGrid">
+          <label class="formField">Maximum queued songs
+            <input id="settingQueueMax" type="number" min="1" max="50" step="1" inputmode="none" readonly>
+          </label>
+          <label class="formField">Minimum volume
+            <input id="settingVolumeMin" type="number" min="0" max="99" step="1" inputmode="none" readonly>
+          </label>
+          <label class="formField">Maximum volume
+            <input id="settingVolumeMax" type="number" min="1" max="100" step="1" inputmode="none" readonly>
+          </label>
+          <label class="formField">Volume step
+            <input id="settingVolumeStep" type="number" min="1" max="100" step="1" inputmode="none" readonly>
+          </label>
+          <label class="formField">Admin menu locks after inactivity (seconds)
+            <input id="settingIdleTimeout" type="number" min="5" max="600" step="1" inputmode="none" readonly>
+          </label>
+        </div>
       </div>
-      <h3 class="settingsSubhead">System Time</h3>
-      <div id="timeMsg" class="formMsg" role="status" aria-live="polite"></div>
-      <div class="settingsGrid">
-        <label class="formField">Shared time zone
-          <input id="settingTimezone" type="text" maxlength="128" placeholder="Region/City"
-            autocomplete="off" inputmode="none" readonly>
-        </label>
-        <label class="formField">Shared NTP server
-          <input id="settingNtpServer" type="text" maxlength="253" placeholder="pool.ntp.org"
-            autocomplete="off" inputmode="none" readonly>
-        </label>
-        <label class="checkField">
-          <input id="kioskNtpEnabled" type="checkbox">
-          Synchronize kiosk clock with NTP
-        </label>
-        <label class="formField">Kiosk date and time
-          <input id="kioskTimeInput" type="datetime-local" step="60" inputmode="none" readonly>
-        </label>
+      <div id="settingsTimeSection" class="settingsSection">
+        <h3 class="settingsSubhead">System Time</h3>
+        <div id="timeMsg" class="formMsg" role="status" aria-live="polite"></div>
+        <div class="settingsGrid timeSettingsGrid">
+          <label class="formField">Shared time zone
+            <input id="settingTimezone" type="text" maxlength="128" placeholder="Region/City"
+              autocomplete="off" inputmode="none" readonly>
+          </label>
+          <label class="formField">Shared NTP server
+            <input id="settingNtpServer" type="text" maxlength="253" placeholder="pool.ntp.org"
+              autocomplete="off" inputmode="none" readonly>
+          </label>
+          <label class="checkField">
+            <input id="kioskNtpEnabled" type="checkbox">
+            Synchronize kiosk clock with NTP
+          </label>
+          <label class="formField">Kiosk date and time
+            <input id="kioskTimeInput" type="datetime-local" step="60" inputmode="none" readonly>
+          </label>
+        </div>
+        <p id="timeConfigNote" class="hint">FPP always synchronizes its clock with NTP. Its time zone
+          and NTP server use the shared values above; manual time is available for the kiosk only.</p>
       </div>
-      <p id="timeConfigNote" class="hint">FPP always synchronizes its clock with NTP. Its time zone
-        and NTP server use the shared values above; manual time is available for the kiosk only.</p>
       <div class="row2">
         <button id="settingsSaveBtn" class="quiet">Save Settings</button>
         <button id="timeSaveBtn" class="quiet">Save Time Settings</button>
@@ -900,6 +1102,7 @@
       </div>
       <div class="hint" id="holdHint">Stop holds the queue until you tap Resume.</div>
       <div id="qList"></div>
+      <div id="qPager" class="pager"></div>
       <button id="clearBtn" class="quiet">Clear queue</button>
       <div class="count" id="qCount"></div>
       <div class="row2"><button id="qDone" class="quiet">Back to Menu</button></div>
@@ -922,15 +1125,38 @@
       <div class="pmSection">
         <h3>Home screen buttons</h3>
         <div id="pmSelected" class="pmList"></div>
+        <div id="pmSelectedPager" class="pager"></div>
       </div>
       <div class="pmSection">
         <h3>Available on FPP</h3>
         <div id="pmAvailable" class="pmList"></div>
+        <div id="pmAvailablePager" class="pager"></div>
       </div>
       <div class="count" id="pmCount"></div>
       <div class="row2">
         <button id="pmSaveBtn" class="quiet">Save playlist buttons</button>
         <button id="pmBackBtn" class="quiet">Close Manager</button>
+      </div>
+    </div>
+
+    <div class="panel" id="displayPane" style="display:none" inert aria-hidden="true">
+      <h2>Display</h2>
+      <div id="displayMsg" class="formMsg" role="status" aria-live="polite"></div>
+      <p class="hint" id="displayModeText">Landscape mode is off.</p>
+      <div class="row2">
+        <button id="displaySwitchBtn" class="quiet">Switch to landscape mode</button>
+        <button id="displayBackBtn" class="quiet">Back</button>
+      </div>
+    </div>
+  </div>
+  <div id="landscapeConfirm" role="dialog" aria-modal="true" aria-label="Confirm landscape mode" style="display:none">
+    <div class="panel">
+      <h2>Use landscape mode?</h2>
+      <p id="landscapeConfirmMsg" class="hint">The kiosk layout will switch to landscape. Confirm to keep it, or it reverts automatically.</p>
+      <div class="count" id="landscapeCountdown">Reverting in 30 seconds</div>
+      <div class="row2">
+        <button id="landscapeKeepBtn" class="quiet">Keep landscape mode</button>
+        <button id="landscapeRevertBtn" class="quiet">Revert now</button>
       </div>
     </div>
   </div>
@@ -961,7 +1187,7 @@
   const visibilityIds = new WeakMap();
   const songAnimationIds = new WeakMap();
   const paneIds = ['pinPane', 'menuPane', 'settingsPane', 'pinChangePane', 'valueEditorPane',
-    'volPane', 'queuePane', 'powerPane', 'playlistPane'];
+    'volPane', 'queuePane', 'powerPane', 'playlistPane', 'displayPane'];
   const transitionDuration = 280;
   let toastTimer = null;
   let toastHideTimer = null;
@@ -1062,7 +1288,9 @@
       pane.classList.remove('pane-entering-forward', 'pane-entering-back');
     });
 
-    target.style.display = 'block';
+    const compactSettings = id === 'settingsPane' &&
+      window.matchMedia('(orientation: landscape) and (max-height: 650px)').matches;
+    target.style.display = (id === 'playlistPane' || compactSettings) ? 'grid' : 'block';
     target.inert = false;
     target.setAttribute('aria-hidden', 'false');
     activePane = id;
@@ -1217,13 +1445,7 @@
       const queuedSongs = st.queue || [];
       $('queueText').textContent = (st.paused ? 'ON HOLD. ' : '') +
         (queuedSongs[0] || 'Queue is empty');
-      const queueList = $('queueList');
-      queueList.textContent = '';
-      queuedSongs.forEach((title) => {
-        const item = document.createElement('li');
-        item.textContent = title;
-        queueList.appendChild(item);
-      });
+      renderMainQueue(queuedSongs);
       $('queueEmpty').hidden = queuedSongs.length > 0;
       if (typeof st.volume === 'number') fppVolume = st.volume;
       if (adminSession && activePane === 'queuePane') renderQueue(false);
@@ -1245,6 +1467,16 @@
   let startupComplete = false;
   let kioskStarted = false;
   let managerAfterUnlock = false;
+  let landscapeForced = localStorage.getItem('songkiosk.landscapeMode') !== 'false';
+  let landscapeUnlockPending = false;
+  let landscapeSecretProgress = 0;
+  let landscapeSecretDeadline = 0;
+  let landscapeSecretSequence = ['now', 'queue', 'now', 'queue'];
+  let landscapeConfirmOpen = false;
+  let landscapeConfirmTimer = null;
+  let landscapeCountdownTimer = null;
+  let landscapePreviousState = false;
+  let landscapeCountdown = 30;
 
   const keysEl = $('keys');
   ['1','2','3','4','5','6','7','8','9','Clear','0','Back'].forEach((k) => {
@@ -1357,6 +1589,9 @@
           });
           startSessionTimer();
           showToast('Kiosk awake', 'success');
+        } else if (landscapeUnlockPending) {
+          landscapeUnlockPending = false;
+          showDisplayPane();
         } else if (managerAfterUnlock) {
           managerAfterUnlock = false;
           showPlaylistManager();
@@ -1869,6 +2104,7 @@
   function lockNow(msg) {
     const token = adminSession ? adminSession.token : null;
     adminSession = null;
+    landscapeUnlockPending = false;
     $('currentPinInput').value = '';
     $('newPinInput').value = '';
     $('confirmPinInput').value = '';
@@ -1884,6 +2120,67 @@
   /* ---------- manage queue and power ---------- */
   let qTimer = null;
   let qSig = '';
+  let mainQueueSig = null;
+  let mainQueueRenderedPage = -1;
+  let mainQueuePage = 0;
+  let queueManagerPage = 0;
+  let managerSelectedPage = 0;
+  let managerAvailablePage = 0;
+  const mainQueuePageSize = 4;
+  const queueManagerPageSize = window.matchMedia('(orientation: landscape) and (max-height: 500px)').matches
+    ? 4 : 6;
+  const playlistManagerPageSize = 4;
+
+  function renderPager(id, page, itemCount, pageSize, onPageChange) {
+    const pager = $(id);
+    pager.textContent = '';
+    const pageCount = Math.ceil(itemCount / pageSize);
+    if (pageCount <= 1) return;
+
+    const previous = document.createElement('button');
+    previous.type = 'button';
+    previous.className = 'quiet small';
+    previous.textContent = '‹';
+    previous.setAttribute('aria-label', 'Previous page');
+    previous.disabled = page === 0;
+    previous.addEventListener('click', () => onPageChange(page - 1));
+
+    const label = document.createElement('span');
+    label.textContent = 'Page ' + (page + 1) + ' of ' + pageCount;
+    label.setAttribute('aria-live', 'polite');
+
+    const next = document.createElement('button');
+    next.type = 'button';
+    next.className = 'quiet small';
+    next.textContent = '›';
+    next.setAttribute('aria-label', 'Next page');
+    next.disabled = page >= pageCount - 1;
+    next.addEventListener('click', () => onPageChange(page + 1));
+
+    pager.append(previous, label, next);
+  }
+
+  function renderMainQueue(items) {
+    const signature = JSON.stringify(items);
+    const pageCount = Math.max(1, Math.ceil(items.length / mainQueuePageSize));
+    mainQueuePage = Math.min(mainQueuePage, pageCount - 1);
+    if (signature === mainQueueSig && mainQueuePage === mainQueueRenderedPage) return;
+    mainQueueSig = signature;
+    mainQueueRenderedPage = mainQueuePage;
+    const firstItem = mainQueuePage * mainQueuePageSize;
+    const visibleItems = items.slice(firstItem, firstItem + mainQueuePageSize);
+    const list = $('queueList');
+    list.textContent = '';
+    visibleItems.forEach((title, index) => {
+      const item = document.createElement('li');
+      item.textContent = (firstItem + index + 1) + '. ' + title;
+      list.appendChild(item);
+    });
+    renderPager('queuePager', mainQueuePage, items.length, mainQueuePageSize, (page) => {
+      mainQueuePage = page;
+      renderMainQueue(items);
+    });
+  }
 
   function showQueuePane() {
     if (!adminSession) return;
@@ -1923,11 +2220,14 @@
       e.textContent = 'Queue is empty';
       list.appendChild(e);
     }
-    items.forEach((it, i) => {
+    const pageCount = Math.max(1, Math.ceil(items.length / queueManagerPageSize));
+    queueManagerPage = Math.min(queueManagerPage, pageCount - 1);
+    const firstItem = queueManagerPage * queueManagerPageSize;
+    items.slice(firstItem, firstItem + queueManagerPageSize).forEach((it, index) => {
       const row = document.createElement('div');
       row.className = 'qrow';
       const label = document.createElement('span');
-      label.textContent = (i + 1) + '. ' + it.title;
+      label.textContent = (firstItem + index + 1) + '. ' + it.title;
       const btn = document.createElement('button');
       btn.className = 'small';
       btn.textContent = 'Remove';
@@ -1935,6 +2235,10 @@
       row.appendChild(label);
       row.appendChild(btn);
       list.appendChild(row);
+    });
+    renderPager('qPager', queueManagerPage, items.length, queueManagerPageSize, (page) => {
+      queueManagerPage = page;
+      renderQueue(true);
     });
   }
 
@@ -1963,6 +2267,12 @@
   function renderPlaylistManager() {
     const selectedEl = $('pmSelected');
     const availableEl = $('pmAvailable');
+    const selectedNames = new Set(managerSelected.map((item) => item.playlist));
+    const addable = managerAvailable.filter((name) => !selectedNames.has(name));
+    const selectedPageCount = Math.max(1, Math.ceil(managerSelected.length / playlistManagerPageSize));
+    const availablePageCount = Math.max(1, Math.ceil(addable.length / playlistManagerPageSize));
+    managerSelectedPage = Math.min(managerSelectedPage, selectedPageCount - 1);
+    managerAvailablePage = Math.min(managerAvailablePage, availablePageCount - 1);
     selectedEl.textContent = '';
     availableEl.textContent = '';
     if (!managerSelected.length) {
@@ -1971,24 +2281,28 @@
       empty.textContent = 'No playlists selected';
       selectedEl.appendChild(empty);
     }
-    managerSelected.forEach((item, index) => {
+    const selectedStart = managerSelectedPage * playlistManagerPageSize;
+    managerSelected.slice(selectedStart, selectedStart + playlistManagerPageSize)
+      .forEach((item, index) => {
+      const itemIndex = selectedStart + index;
       const row = document.createElement('div');
       row.className = 'pm-row';
       const label = document.createElement('span');
       label.textContent = item.title +
         (managerAvailable.includes(item.playlist) ? '' : ' (not found on FPP)');
+      label.title = label.textContent;
       row.appendChild(label);
-      [['Up', index > 0], ['Down', index < managerSelected.length - 1], ['Remove', true]]
+      [['Up', itemIndex > 0], ['Down', itemIndex < managerSelected.length - 1], ['Remove', true]]
         .forEach(([action, enabled]) => {
           const button = document.createElement('button');
           button.className = 'quiet small';
           button.textContent = action;
           button.disabled = !enabled;
           button.addEventListener('click', () => {
-            if (action === 'Remove') managerSelected.splice(index, 1);
+            if (action === 'Remove') managerSelected.splice(itemIndex, 1);
             else {
-              const nextIndex = action === 'Up' ? index - 1 : index + 1;
-              const moved = managerSelected.splice(index, 1)[0];
+              const nextIndex = action === 'Up' ? itemIndex - 1 : itemIndex + 1;
+              const moved = managerSelected.splice(itemIndex, 1)[0];
               managerSelected.splice(nextIndex, 0, moved);
             }
             renderPlaylistManager();
@@ -1997,20 +2311,25 @@
         });
       selectedEl.appendChild(row);
     });
+    renderPager('pmSelectedPager', managerSelectedPage, managerSelected.length,
+        playlistManagerPageSize, (page) => {
+          managerSelectedPage = page;
+          renderPlaylistManager();
+        });
 
-    const selectedNames = new Set(managerSelected.map((item) => item.playlist));
-    const addable = managerAvailable.filter((name) => !selectedNames.has(name));
     if (!addable.length) {
       const empty = document.createElement('div');
       empty.className = 'pm-empty';
       empty.textContent = 'No additional FPP playlists';
       availableEl.appendChild(empty);
     }
-    addable.forEach((name) => {
+    const availableStart = managerAvailablePage * playlistManagerPageSize;
+    addable.slice(availableStart, availableStart + playlistManagerPageSize).forEach((name) => {
       const row = document.createElement('div');
       row.className = 'pm-row';
       const label = document.createElement('span');
       label.textContent = name;
+      label.title = name;
       const button = document.createElement('button');
       button.className = 'quiet small';
       button.textContent = 'Add';
@@ -2022,6 +2341,11 @@
       row.appendChild(button);
       availableEl.appendChild(row);
     });
+    renderPager('pmAvailablePager', managerAvailablePage, addable.length,
+      playlistManagerPageSize, (page) => {
+        managerAvailablePage = page;
+        renderPlaylistManager();
+      });
   }
 
   async function showPlaylistManager() {
@@ -2045,6 +2369,8 @@
       }
       managerAvailable = r.data.available;
       managerSelected = r.data.selected;
+      managerSelectedPage = 0;
+      managerAvailablePage = 0;
       $('pmMsg').textContent = '';
       $('pmSaveBtn').disabled = false;
       renderPlaylistManager();
@@ -2115,6 +2441,94 @@
     setInterval(refresh, 2000);
   }
 
+  /* ---------- landscape mode ---------- */
+  function computeAutoLandscape() {
+    return window.matchMedia('(orientation: landscape)').matches;
+  }
+
+  function setLandscapeActive(active) {
+    document.documentElement.classList.toggle('is-landscape-mode', Boolean(active));
+  }
+
+  function refreshLandscapeActive() {
+    if (landscapeConfirmOpen) return;
+    setLandscapeActive(landscapeForced || computeAutoLandscape());
+  }
+
+  function updateDisplayPane() {
+    const forcedLabel = landscapeForced ? 'on' : 'off';
+    const autoNote = (computeAutoLandscape() && !landscapeForced) ? ' (automatic)' : '';
+    const text = $('displayModeText');
+    if (text) text.textContent = 'Landscape mode is ' + forcedLabel + autoNote + '.';
+    const btn = $('displaySwitchBtn');
+    if (btn) btn.textContent = landscapeForced ? 'Switch to portrait mode' : 'Switch to landscape mode';
+    const msg = $('displayMsg');
+    if (msg) msg.textContent = '';
+  }
+
+  function showDisplayPane() {
+    if (!adminSession) return;
+    resetIdle();
+    updateDisplayPane();
+    openModal();
+    showPane('displayPane', 1);
+    startSessionTimer();
+  }
+
+  function updateLandscapeCountdown() {
+    const el = $('landscapeCountdown');
+    if (el) el.textContent = 'Reverting in ' + landscapeCountdown + ' second' +
+      (landscapeCountdown === 1 ? '' : 's');
+  }
+
+  function closeLandscapeConfirm() {
+    landscapeConfirmOpen = false;
+    if (landscapeConfirmTimer) clearTimeout(landscapeConfirmTimer);
+    if (landscapeCountdownTimer) clearInterval(landscapeCountdownTimer);
+    landscapeConfirmTimer = null;
+    landscapeCountdownTimer = null;
+    const overlay = $('landscapeConfirm');
+    if (overlay) overlay.style.display = 'none';
+  }
+
+  function confirmLandscapeMode() {
+    localStorage.setItem('songkiosk.landscapeMode', String(landscapeForced));
+    closeLandscapeConfirm();
+    updateDisplayPane();
+    showToast('Landscape mode ' + (landscapeForced ? 'enabled' : 'disabled'), 'success');
+  }
+
+  function revertLandscapeMode() {
+    if (!landscapeConfirmOpen) return;
+    landscapeForced = landscapePreviousState;
+    setLandscapeActive(landscapeForced || computeAutoLandscape());
+    localStorage.setItem('songkiosk.landscapeMode', String(landscapeForced));
+    closeLandscapeConfirm();
+    updateDisplayPane();
+    showToast('Reverted to previous mode', 'warning');
+  }
+
+  function beginLandscapeToggle() {
+    const previousForced = landscapeForced;
+    const newForced = !previousForced;
+    landscapeForced = newForced;
+    landscapePreviousState = previousForced;
+    setLandscapeActive(newForced || computeAutoLandscape());
+    landscapeConfirmOpen = true;
+    landscapeCountdown = 30;
+    updateLandscapeCountdown();
+    const overlay = $('landscapeConfirm');
+    if (overlay) overlay.style.display = 'flex';
+    landscapeConfirmTimer = setTimeout(revertLandscapeMode, 30000);
+    landscapeCountdownTimer = setInterval(() => {
+      landscapeCountdown--;
+      updateLandscapeCountdown();
+      if (landscapeCountdown <= 0) revertLandscapeMode();
+    }, 1000);
+    const keep = $('landscapeKeepBtn');
+    if (keep) keep.focus({ preventScroll: true });
+  }
+
   const confirmationResets = new Set();
 
   function resetConfirmations() {
@@ -2148,6 +2562,31 @@
   let secretPanelProgress = 0;
   let secretPanelDeadline = 0;
 
+  function recordLandscapeSecretTap(panel) {
+    if (!startupComplete) return;
+    if (landscapeConfirmOpen) { landscapeSecretProgress = 0; return; }
+    if ($('modal').style.display !== 'none' || $('sleepScreen').style.display === 'block') {
+      landscapeSecretProgress = 0;
+      return;
+    }
+    const now = Date.now();
+    if (landscapeSecretProgress && now > landscapeSecretDeadline) landscapeSecretProgress = 0;
+    if (panel === landscapeSecretSequence[landscapeSecretProgress]) {
+      if (landscapeSecretProgress === 0) landscapeSecretDeadline = now + 5000;
+      landscapeSecretProgress++;
+      if (landscapeSecretProgress === landscapeSecretSequence.length) {
+        landscapeSecretProgress = 0;
+        landscapeUnlockPending = true;
+        pinScope = 'admin';
+        openModal();
+        showPinPane('Admin PIN for display settings');
+      }
+    } else {
+      landscapeSecretProgress = panel === landscapeSecretSequence[0] ? 1 : 0;
+      if (landscapeSecretProgress) landscapeSecretDeadline = now + 5000;
+    }
+  }
+
   function recordSecretPanelTap(panel) {
     if (!startupComplete) return;
     if ($('modal').style.display !== 'none' || $('sleepScreen').style.display === 'block') {
@@ -2178,10 +2617,12 @@
     element.addEventListener('touchend', () => {
       lastPanelTouch = Date.now();
       recordSecretPanelTap(panel);
+      recordLandscapeSecretTap(panel);
     }, { passive: true });
     element.addEventListener('click', () => {
       if (Date.now() - lastPanelTouch < 750) return;
       recordSecretPanelTap(panel);
+      recordLandscapeSecretTap(panel);
     });
   });
   document.addEventListener('touchcancel', () => {
@@ -2240,6 +2681,14 @@
     showPinPane('Enter admin PIN to wake');
   });
   $('modal').addEventListener('pointerdown', resetIdle);
+  $('landscapeKeepBtn').addEventListener('click', confirmLandscapeMode);
+  $('landscapeRevertBtn').addEventListener('click', revertLandscapeMode);
+  $('displaySwitchBtn').addEventListener('click', () => {
+    if (!adminSession) return;
+    resetIdle();
+    beginLandscapeToggle();
+  });
+  $('displayBackBtn').addEventListener('click', () => lockNow('Display settings closed'));
   $('modal').addEventListener('keydown', resetIdle, true);
   $('modal').addEventListener('input', resetIdle);
   $('modal').addEventListener('change', resetIdle);
@@ -2269,6 +2718,13 @@
   confirmable($('shutdownBtn'), 'Shutdown', 'Tap again to shut down', () => sendPowerAction('shutdown'));
   confirmable($('sleepBtn'), 'Sleep Screen', 'Tap again to sleep', enterSleep);
 
+  setLandscapeActive(landscapeForced || computeAutoLandscape());
+  const landscapeMedia = window.matchMedia('(orientation: landscape)');
+  if (landscapeMedia.addEventListener) {
+    landscapeMedia.addEventListener('change', refreshLandscapeActive);
+  } else if (landscapeMedia.addListener) {
+    landscapeMedia.addListener(refreshLandscapeActive);
+  }
   focusPaneControl($('pinPane'));
 
 </script>
