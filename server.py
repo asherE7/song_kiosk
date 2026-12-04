@@ -48,6 +48,12 @@ SONGS = [
     {"title": "Lindsy Stirling", "playlist": "Lindsey_Stirling"},
     {"title": "Frank Sinatra", "playlist": "Frank_Sinatra"},
 ]
+PLAYBACK_MODE_LABELS = {
+    "normal": "Play normally",
+    "repeat_song": "Repeat song",
+    "repeat_playlist": "Repeat playlist",
+    "shuffle": "Shuffle playlist",
+}
 # -----------------------------------------------------------------------
 
 POLL_SECONDS = 1.5
@@ -378,6 +384,39 @@ def fpp_request(path):
         return resp.read().decode("utf-8", "replace")
 
 
+def queued_playlist(entry):
+    return entry["playlist"] if isinstance(entry, dict) else entry
+
+
+def queued_mode(entry):
+    return entry.get("mode", "normal") if isinstance(entry, dict) else "normal"
+
+
+def playlist_has_single_sequence(name):
+    path = "/api/playlist/" + urllib.parse.quote(name, safe="")
+    try:
+        playlist = json.loads(fpp_request(path))
+    except json.JSONDecodeError as exc:
+        raise ValueError("FPP returned invalid playlist details.") from exc
+    if not isinstance(playlist, dict):
+        raise ValueError("FPP returned invalid playlist details.")
+
+    sections = []
+    for section_name in ("leadIn", "mainPlaylist", "leadOut"):
+        entries = playlist.get(section_name, [])
+        if not isinstance(entries, list):
+            raise ValueError("FPP returned invalid playlist details.")
+        sections.extend(entries)
+    if len(sections) != 1:
+        return False
+
+    entry = sections[0]
+    if not isinstance(entry, dict) or entry.get("type") not in ("sequence", "both"):
+        return False
+    enabled = entry.get("enabled", 1)
+    return enabled is not False and enabled != 0 and enabled != "0"
+
+
 def call_kiosk_time_helper(request):
     command = ["/usr/bin/sudo", "-n", TIME_HELPER_PATH]
     try:
@@ -479,30 +518,53 @@ def stop_fpp_playlist():
         fpp_request("/api/playlists/stop")
 
 
+def start_fpp_playlist(name, mode):
+    encoded_name = urllib.parse.quote(name, safe="")
+    if mode == "normal":
+        path = "/api/playlist/" + encoded_name + "/start"
+    elif mode in ("repeat_song", "repeat_playlist"):
+        path = "/api/playlist/" + encoded_name + "/start/true"
+    elif mode == "shuffle":
+        path = "/api/command/Start%20Playlist/" + encoded_name + "/false/true/false"
+    else:
+        raise ValueError("Unsupported playback mode.")
+
+    response = fpp_request(path)
+    try:
+        result = json.loads(response)
+    except json.JSONDecodeError:
+        return
+    if isinstance(result, dict) and result.get("Status") == "Error":
+        raise RuntimeError(result.get("Message") or "FPP rejected the playlist start.")
+
+
 def start_next_queued_playlist():
     """Try the queue head once; leave it queued unless FPP accepts the start."""
     with lock:
-        nxt = None if (flags["paused"] or not queue) else queue[0]
+        nxt = None if (flags["paused"] or not queue) else dict(
+            queue[0] if isinstance(queue[0], dict) else
+            {"playlist": queue[0], "mode": "normal"})
     if nxt is None:
         return False, False
+    name = queued_playlist(nxt)
+    mode = queued_mode(nxt)
     try:
-        url = "/api/playlist/" + urllib.parse.quote(nxt, safe="") + "/start"
-        fpp_request(url)
+        start_fpp_playlist(name, mode)
     except Exception as exc:
         with lock:
-            if nxt in queue:
+            if any(queued_playlist(item) == name for item in queue):
                 latest["queue_error"] = (
                     "Could not start %s; it remains queued and will retry shortly." %
-                    TITLES.get(nxt, nxt))
+                    TITLES.get(name, name))
             else:
                 latest["queue_error"] = None
         print("FPP start error:", exc, flush=True)
         return True, False
     with lock:
-        if queue and queue[0] == nxt:
+        if queue and queued_playlist(queue[0]) == name:
             queue.pop(0)
-        latest.update(status="playing", playlist=nxt, queue_error=None)
-    print("Started playlist:", nxt, flush=True)
+        latest.update(status="playing", playlist=name, queue_error=None)
+    print("Started playlist:", name, "with mode", mode, flush=True)
     return True, True
 
 
@@ -737,12 +799,18 @@ class Handler(BaseHTTPRequestHandler):
                 waiting = list(queue)
                 paused = flags["paused"]
             playing = TITLES.get(st["playlist"], st["playlist"]) if st["playlist"] else None
+            queue_items = [{
+                "playlist": queued_playlist(item),
+                "title": TITLES.get(queued_playlist(item), queued_playlist(item)),
+                "mode": queued_mode(item),
+                "mode_label": PLAYBACK_MODE_LABELS[queued_mode(item)],
+            } for item in waiting]
             self.send_json({
                 "fpp_ok": st["ok"],
                 "status": st["status"],
                 "playing": playing,
-                "queue": [TITLES.get(n, n) for n in waiting],
-                "queue_items": [{"playlist": n, "title": TITLES.get(n, n)} for n in waiting],
+                "queue": [item["title"] for item in queue_items],
+                "queue_items": queue_items,
                 "max": MAX_QUEUE,
                 "volume": st["volume"],
                 "paused": paused,
@@ -999,15 +1067,35 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(name, str) or name not in TITLES:
             self.send_json({"ok": False, "message": "Unknown song"}, 400)
             return
+        mode = data.get("mode", "normal")
+        if not isinstance(mode, str) or mode not in PLAYBACK_MODE_LABELS:
+            self.send_json({"ok": False, "message": "Unknown playback mode"}, 400)
+            return
+        if mode == "repeat_song":
+            try:
+                single_sequence = playlist_has_single_sequence(name)
+            except (OSError, ValueError) as exc:
+                print("Playlist validation error:", exc, flush=True)
+                self.send_json({
+                    "ok": False,
+                    "message": "Could not verify this playlist with FPP",
+                }, 502)
+                return
+            if not single_sequence:
+                self.send_json({
+                    "ok": False,
+                    "message": "Repeat song is available only for playlists containing one sequence",
+                }, 400)
+                return
         with lock:
-            if name in queue:
+            if any(queued_playlist(item) == name for item in queue):
                 result = ({"ok": False, "message": "Already in the queue"}, 409)
             elif latest["status"] != "idle" and latest["playlist"] == name:
                 result = ({"ok": False, "message": "That song is playing now"}, 409)
             elif len(queue) >= MAX_QUEUE:
                 result = ({"ok": False, "message": "The queue is full"}, 429)
             else:
-                queue.append(name)
+                queue.append({"playlist": name, "mode": mode})
                 note = " Playback is on hold." if flags["paused"] else ""
                 result = ({"ok": True,
                            "message": "Added to the queue (spot %d).%s" % (len(queue), note)}, 200)
@@ -1037,8 +1125,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/queue/remove":
             name = data.get("playlist")
             with lock:
-                if name in queue:
-                    queue.remove(name)
+                item = next((queued for queued in queue
+                             if queued_playlist(queued) == name), None)
+                if item is not None:
+                    queue.remove(item)
                     latest["queue_error"] = None
                     result = ({"ok": True, "message": "Removed"}, 200)
                 else:
