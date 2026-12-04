@@ -332,9 +332,9 @@ The Settings screen also updates FPP through its documented settings API. FPP al
 On the Pi's touchscreen, verify:
 
 1. The splash transitions to the startup PIN gate and then to the song screen.
-2. A song request appears in the queue and starts when FPP is idle.
-3. Duplicate songs and a full queue are rejected with a message.
-4. If FPP is temporarily unavailable, the status banner appears. If a playlist start fails, the song stays queued and the server retries after a delay.
+2. Tapping a playlist opens the playback-mode screen. Back returns without queueing; Play normally, Repeat playlist, and Shuffle playlist add the selected mode to the queue. Repeat song is accepted only when the FPP playlist contains exactly one sequence.
+3. A queued playlist starts with its selected mode when FPP is idle. Duplicate songs and a full queue are rejected with a message.
+4. If FPP is temporarily unavailable, the status banner appears. If a playlist start fails, the song and its selected mode stay queued and the server retries after a delay.
 5. Admin unlock, volume, and queue controls work as expected. Sleep shows the animated Falcon Christmas screensaver and waking requires the admin PIN.
 6. Open Playlist Manager by tapping the Now playing panel, then Up next twice, then Now playing again, all within five seconds. Confirm a keypad digit updates its dot and Cancel closes the keypad; repeat the sequence, enter the admin PIN, then add/remove/reorder playlists and save. Confirm the home-screen buttons update and the arrangement remains after restarting the service.
 7. Reboot/shutdown controls are available only after completing [step 6](#6-set-up-the-power-controls-optional). Do not test these controls unless you intend to power-cycle the Pi.
