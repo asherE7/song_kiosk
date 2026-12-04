@@ -179,6 +179,27 @@ class QueueStartTests(unittest.TestCase):
         self.assertIsNone(kiosk.latest["queue_error"])
         request.assert_called_once_with("/api/playlist/song_1/start")
 
+    def test_start_preserves_repeat_playlist_mode(self):
+        with kiosk.lock:
+            kiosk.queue[:] = [{"playlist": "song_1", "mode": "repeat_playlist"}]
+        with patch.object(kiosk, "fpp_request", return_value="") as request:
+            attempted, started = kiosk.start_next_queued_playlist()
+
+        self.assertTrue(attempted)
+        self.assertTrue(started)
+        request.assert_called_once_with("/api/playlist/song_1/start/true")
+
+    def test_start_preserves_shuffle_mode(self):
+        with kiosk.lock:
+            kiosk.queue[:] = [{"playlist": "song_1", "mode": "shuffle"}]
+        with patch.object(kiosk, "fpp_request", return_value="") as request:
+            attempted, started = kiosk.start_next_queued_playlist()
+
+        self.assertTrue(attempted)
+        self.assertTrue(started)
+        request.assert_called_once_with(
+            "/api/command/Start%20Playlist/song_1/false/true/false")
+
 
 class HttpRequestTests(unittest.TestCase):
     def setUp(self):
@@ -258,6 +279,42 @@ class HttpRequestTests(unittest.TestCase):
         status, body = self.post("/api/request", {"playlist": ["song_1"]})
         self.assertEqual(status, 400)
         self.assertIn(b"Unknown song", body)
+
+    def test_rejects_unknown_playback_mode(self):
+        status, body = self.post(
+            "/api/request", {"playlist": "song_1", "mode": "loop_forever"})
+        self.assertEqual(status, 400)
+        self.assertIn(b"Unknown playback mode", body)
+        self.assertEqual(kiosk.queue, [])
+
+    def test_repeat_song_requires_one_sequence(self):
+        playlist = {
+            "mainPlaylist": [
+                {"type": "sequence", "sequenceName": "one.fseq"},
+                {"type": "sequence", "sequenceName": "two.fseq"},
+            ],
+        }
+        with patch.object(kiosk, "fpp_request", return_value=json.dumps(playlist)):
+            status, body = self.post(
+                "/api/request", {"playlist": "song_1", "mode": "repeat_song"})
+        self.assertEqual(status, 400)
+        self.assertIn(b"one sequence", body)
+        self.assertEqual(kiosk.queue, [])
+
+    def test_repeat_song_mode_is_preserved_for_one_sequence(self):
+        playlist = {
+            "mainPlaylist": [
+                {"type": "sequence", "sequenceName": "one.fseq", "enabled": 1},
+            ],
+        }
+        with patch.object(kiosk, "fpp_request", return_value=json.dumps(playlist)):
+            status, _ = self.post(
+                "/api/request", {"playlist": "song_1", "mode": "repeat_song"})
+        self.assertEqual(status, 200)
+        self.assertEqual(kiosk.queue, [{
+            "playlist": "song_1",
+            "mode": "repeat_song",
+        }])
 
     def test_rejects_oversized_body_before_reading_it(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
