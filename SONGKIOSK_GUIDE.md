@@ -12,7 +12,7 @@ It combines the former `DEPLOYMENT_GUIDE.md`, `WINSCP_GUIDE.md`, `STARTUP_SPLASH
 4. [Transfer the runtime files](#3-transfer-the-runtime-files)
 5. [Start and verify the server](#4-start-and-verify-the-server)
 6. [Configure the desktop kiosk (startup splash)](#5-configure-the-desktop-kiosk-startup-splash)
-7. [Set up the power controls](#6-set-up-the-power-controls-optional)
+7. [Set up the power controls](#6-set-up-the-kiosk-pi-power-controls-optional)
 8. [Smoke-test the kiosk](#7-smoke-test-the-kiosk)
 9. [Updating an existing installation](#updating-an-existing-installation)
 
@@ -32,7 +32,7 @@ In `server.py`, verify that `FPP_URL` points to your FPP controller. Do not put 
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The tests use mocked FPP calls and do not reboot or shut down the machine.
+The tests mock FPP and Tuya calls and do not reboot, shut down, or switch either device.
 
 ## 1. Configure the Pi service environment
 
@@ -48,6 +48,12 @@ Add your actual FPP credentials and a private PIN (replace every example value):
 FPP_USERNAME=your_fpp_username
 FPP_PASSWORD=your_fpp_password
 ADMIN_PIN=573924
+TUYA_API_URL=https://openapi.tuyaus.com
+TUYA_ACCESS_ID=your_tuya_access_id
+TUYA_ACCESS_SECRET=your_tuya_access_secret
+TUYA_DEVICE_ID=your_smart_plug_device_id
+# Optional: set this if the outlet reports multiple switch data points.
+TUYA_SWITCH_CODE=switch_1
 ```
 
 Use your own six-digit PIN. Avoid extra spaces around `=`. Save, then restrict access:
@@ -57,7 +63,9 @@ sudo chown root:root /etc/songkiosk.env
 sudo chmod 600 /etc/songkiosk.env
 ```
 
-Systemd reads this file (via `EnvironmentFile=/etc/songkiosk.env`) before starting the unprivileged `kiosk` service. Keep it off the Windows project folder, out of source control, and do not send its contents in chat or screenshots. If FPP credentials contain characters special to systemd environment-file syntax, quote and escape them according to systemd's `EnvironmentFile` rules.
+Systemd reads this file (via `EnvironmentFile=/etc/songkiosk.env`) before starting the unprivileged `kiosk` service. Keep it off the Windows project folder, out of source control, and do not send its contents in chat or screenshots. If FPP or Tuya credentials contain characters special to systemd environment-file syntax, quote and escape them according to systemd's `EnvironmentFile` rules.
+
+The Tuya values are required only for the FPP smart-outlet controls. For the click-by-click instructions to pair the plug, create the cloud project, authorize APIs, link the app account, and find the required IDs and keys, see the [beginner FPP and Tuya setup guide](FPP_REMOTE_POWER_IMPLEMENTATION_GUIDE.md). Keep the Access Secret private. The kiosk uses Tuya cloud at runtime; its internet path must remain available when the bridge router is powered off.
 
 The PIN protects both the startup gate and the admin menu. It is not a substitute for keeping the Pi and FPP controller on a trusted network.
 
@@ -157,9 +165,9 @@ if [ -f /home/kiosk/songkiosk/playlist_config.json ]; then
 fi
 ```
 
-The server also creates `settings.json` with the current queue, volume, and admin-modal inactivity timeout defaults. After an admin changes the shared startup/admin PIN, it stores only a salted hash in `admin_pin.json` with owner-only permissions. Preserve both files during updates. If `admin_pin.json` is missing, the server falls back to `ADMIN_PIN` from `/etc/songkiosk.env`.
+The server also creates `settings.json` with the current queue, volume, admin-modal inactivity timeout, and FPP outlet shutdown-delay defaults. Existing settings files are migrated to include the new delay. After an admin changes the shared startup/admin PIN, it stores only a salted hash in `admin_pin.json` with owner-only permissions. Preserve these files during updates. If `admin_pin.json` is missing, the server falls back to `ADMIN_PIN` from `/etc/songkiosk.env`.
 
-Open **Menu > Settings** after entering the admin PIN to adjust queue capacity, volume limits and step, or the admin inactivity timeout. The same screen changes the shared startup/admin PIN after verifying the current PIN. Settings and the changed PIN persist across restarts.
+Open **Menu > Settings** after entering the admin PIN to adjust queue capacity, volume limits and step, the admin inactivity timeout, or the delay before the FPP outlet turns off. The same screen changes the shared startup/admin PIN after verifying the current PIN. Settings and the changed PIN persist across restarts.
 
 ### Install the service unit (first install only)
 
@@ -248,9 +256,9 @@ Log out and back in, or reboot, to test. Chromium should show the Falcon logo wh
 
 If the PIN screen does not appear, check that `songkiosk.service` is running and that `startup.html`, `server.py`, and the logo are all in `/home/kiosk/songkiosk/`.
 
-## 6. Set up the power controls (optional)
+## 6. Set up the kiosk-Pi power controls (optional)
 
-Reboot and shutdown controls only work after this step. The kiosk web server must remain unprivileged (`User=kiosk`). Reboot and shutdown use `sudo -n /usr/bin/systemctl ...`, so the Pi needs a sudoers rule that permits only those two exact commands. Make sure `/etc/songkiosk.env` is already configured as described in [step 1](#1-configure-the-pi-service-environment).
+The Kiosk Pi reboot and shutdown buttons only work after this step. The kiosk web server must remain unprivileged (`User=kiosk`). These actions use `sudo -n /usr/bin/systemctl ...`, so the Pi needs a sudoers rule that permits only those two exact commands. This setup is separate from the FPP and smart-outlet controls below. Make sure `/etc/songkiosk.env` is already configured as described in [step 1](#1-configure-the-pi-service-environment).
 
 1. Confirm the systemctl path:
 
@@ -291,7 +299,16 @@ Reboot and shutdown controls only work after this step. The kiosk web server mus
    sudo systemctl status songkiosk.service
    ```
 
-Reboot and shutdown are guarded by the shared admin PIN session and require a second tap in the UI. Sleep displays an animated Falcon Christmas screensaver in the browser; it does not power down the display hardware, and audio plus the server continue running. Tap the screen and enter the admin PIN to wake.
+Kiosk-Pi reboot and shutdown remain guarded by the shared admin PIN session and a second tap. Sleep displays an animated Falcon Christmas screensaver in the browser; it does not power down the display hardware, and audio plus the server continue running. Tap the screen and enter the admin PIN to wake.
+
+### FPP Pi and Tuya smart outlet
+
+1. Follow the [beginner FPP and Tuya setup guide](FPP_REMOTE_POWER_IMPLEMENTATION_GUIDE.md) to pair the XH-TW1P, create the cloud project, authorize APIs, link the app account, and obtain the credentials. Add the four required `TUYA_*` values to `/etc/songkiosk.env`; restart the service after changing them.
+2. Open **Menu → Power** and tap **Check Smart Outlet**. The kiosk confirms the Tuya cloud can see the outlet and discovers its switch data point. If the check reports multiple or no switch data points, set `TUYA_SWITCH_CODE` to the switch code returned for that outlet in Tuya and restart the service. FPP outlet actions stay unavailable until this diagnostic succeeds.
+3. Use **Settings** to adjust **Delay before FPP outlet turns off** (5–300 seconds; default 30). On shutdown, the kiosk first sends FPP its documented graceful OS shutdown command, then waits this delay before turning the outlet off. The bridge router also loses power. **Turn FPP Outlet On** restores power later; shutdown does not automatically turn it back on.
+4. **Reboot FPP** opens a choice: **Software Reboot** leaves the outlet on, or **Graceful Shutdown + Outlet Cycle** waits the configured delay, turns the outlet off for five seconds, and turns it back on to boot FPP and the bridge router. Each choice and the shutdown/power-on actions require a confirmation dialog.
+
+The kiosk's normal tests mock FPP and Tuya requests and never actuate either device. Confirm outlet reachability with **Check Smart Outlet** on the installed kiosk before using power actions. If the diagnostic fails, verify the Tuya project region, enabled APIs, linked app account, device ID, and the kiosk's home-network internet connection. Never expose the Tuya secret or FPP password to the browser or source control.
 
 ### Enable kiosk clock settings (optional)
 
@@ -337,7 +354,7 @@ On the Pi's touchscreen, verify:
 4. If FPP is temporarily unavailable, the status banner appears. If a playlist start fails, the song and its selected mode stay queued and the server retries after a delay.
 5. Admin unlock, volume, and queue controls work as expected. Sleep shows the animated Falcon Christmas screensaver and waking requires the admin PIN.
 6. Open Playlist Manager by tapping the Now playing panel, then Up next twice, then Now playing again, all within five seconds. Confirm a keypad digit updates its dot and Cancel closes the keypad; repeat the sequence, enter the admin PIN, then add/remove/reorder playlists and save. Confirm the home-screen buttons update and the arrangement remains after restarting the service.
-7. Reboot/shutdown controls are available only after completing [step 6](#6-set-up-the-power-controls-optional). Do not test these controls unless you intend to power-cycle the Pi.
+7. Kiosk-Pi reboot/shutdown controls require the sudoers setup in [step 6](#6-set-up-the-kiosk-pi-power-controls-optional). FPP outlet controls require Tuya setup and a successful outlet check. Do not test any power action unless you intend to perform it; outlet actions also affect the bridge router.
 
 The playlist button selection and order are stored in `playlist_config.json`; do not overwrite this file when updating the kiosk. The queue and PIN lockout/session state are in memory. A service restart clears queued songs and active admin tokens. The kiosk is intentionally not accessible from phones or other LAN computers. FPP authentication currently uses HTTP Basic Auth over HTTP, so only use it on a trusted/isolated local network.
 

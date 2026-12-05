@@ -987,6 +987,9 @@
         <label class="formField">Admin menu locks after inactivity (seconds)
           <input id="settingIdleTimeout" type="number" min="5" max="600" step="1" inputmode="none" readonly>
         </label>
+        <label class="formField">Delay before FPP outlet turns off (seconds)
+          <input id="settingFppShutdownDelay" type="number" min="5" max="300" step="1" inputmode="none" readonly>
+        </label>
       </div>
       <h3 class="settingsSubhead">System Time</h3>
       <div id="timeMsg" class="formMsg" role="status" aria-live="polite"></div>
@@ -1084,12 +1087,32 @@
 
     <div class="panel" id="powerPane" style="display:none" inert aria-hidden="true">
       <h2>Power</h2>
-      <p class="hint">Power actions affect the whole Pi. Tap a choice twice to confirm.</p>
+      <h3 class="settingsSubhead">Kiosk Pi</h3>
+      <p class="hint">These actions affect the kiosk computer.</p>
       <div class="menuActions">
-        <button id="rebootBtn" class="quiet">Reboot</button>
-        <button id="shutdownBtn" class="quiet">Shutdown</button>
+        <button id="rebootBtn" class="quiet">Reboot Kiosk Pi</button>
+        <button id="shutdownBtn" class="quiet">Shut Down Kiosk Pi</button>
         <button id="sleepBtn" class="quiet">Sleep Screen</button>
-        <button id="powerBackBtn" class="quiet">Back to Menu</button>
+      </div>
+      <h3 class="settingsSubhead">FPP Pi and Smart Outlet</h3>
+      <p class="hint">FPP shutdown is sent first. The outlet turns off after the configured delay and also powers the bridge router.</p>
+      <div id="fppPowerMsg" class="formMsg" role="status" aria-live="polite">Checking Tuya outlet...</div>
+      <div class="menuActions">
+        <button id="fppOutletCheckBtn" class="quiet">Check Smart Outlet</button>
+        <button id="fppRebootChoiceBtn" class="quiet">Reboot FPP</button>
+        <button id="fppShutdownBtn" class="quiet" disabled>Shut Down FPP</button>
+        <button id="fppOutletOnBtn" class="quiet" disabled>Turn FPP Outlet On</button>
+      </div>
+      <div class="row2"><button id="powerBackBtn" class="quiet">Back to Menu</button></div>
+    </div>
+
+    <div class="panel" id="fppRebootPane" style="display:none" inert aria-hidden="true">
+      <h2>Reboot FPP</h2>
+      <p class="hint">Choose how to restart FPP. The power-cycle option gracefully shuts it down, waits the configured delay, then switches the outlet off and back on.</p>
+      <div class="menuActions">
+        <button id="fppSoftwareRebootBtn" class="quiet">Software Reboot</button>
+        <button id="fppPowerCycleRebootBtn" class="quiet" disabled>Graceful Shutdown + Outlet Cycle</button>
+        <button id="fppRebootBackBtn" class="quiet">Back to Power</button>
       </div>
     </div>
 
@@ -1138,7 +1161,7 @@
   const visibilityIds = new WeakMap();
   const songAnimationIds = new WeakMap();
   const paneIds = ['pinPane', 'menuPane', 'settingsPane', 'pinChangePane', 'valueEditorPane',
-    'volPane', 'queuePane', 'powerPane', 'playlistPane'];
+    'volPane', 'queuePane', 'powerPane', 'fppRebootPane', 'playlistPane'];
   const transitionDuration = 280;
   let toastTimer = null;
   let toastHideTimer = null;
@@ -1149,6 +1172,10 @@
   let selectedSong = null;
   let selectedSongButton = null;
   let playbackRequestPending = false;
+  let fppOutletReady = false;
+  let fppOutletCheckPending = false;
+  let fppPowerPollTimer = null;
+  let fppShutdownDelaySeconds = 30;
 
   function nextFrame(callback) {
     let completed = false;
@@ -1888,6 +1915,8 @@
     $('settingVolumeMax').value = value.volume_max;
     $('settingVolumeStep').value = value.volume_step;
     $('settingIdleTimeout').value = value.idle_timeout_seconds;
+    $('settingFppShutdownDelay').value = value.fpp_shutdown_delay_seconds;
+    fppShutdownDelaySeconds = value.fpp_shutdown_delay_seconds;
   }
 
   function fillTimeForm(value) {
@@ -1939,6 +1968,7 @@
         return;
       }
       settingsCache = r.data.settings;
+      fppShutdownDelaySeconds = settingsCache.fpp_shutdown_delay_seconds;
       fillSettingsForm(settingsCache);
       $('settingsMsg').textContent = '';
       $('settingsSaveBtn').disabled = false;
@@ -1979,7 +2009,9 @@
         volume_min: settingInteger('settingVolumeMin', 'Minimum volume'),
         volume_max: settingInteger('settingVolumeMax', 'Maximum volume'),
         volume_step: settingInteger('settingVolumeStep', 'Volume step'),
-        idle_timeout_seconds: settingInteger('settingIdleTimeout', 'PIN prompt timeout')
+        idle_timeout_seconds: settingInteger('settingIdleTimeout', 'PIN prompt timeout'),
+        fpp_shutdown_delay_seconds: settingInteger(
+          'settingFppShutdownDelay', 'FPP outlet shutdown delay')
       });
     } catch (e) {
       $('settingsMsg').textContent = e.message;
@@ -2189,6 +2221,7 @@
   function showPowerPane() {
     if (!adminSession) return;
     showPane('powerPane', 1);
+    checkFppOutlet();
   }
 
   let managerSelected = [];
@@ -2332,6 +2365,121 @@
     }
   }
 
+  function setFppOutletReady(ready) {
+    fppOutletReady = ready;
+    $('fppShutdownBtn').disabled = !ready;
+    $('fppOutletOnBtn').disabled = !ready;
+    $('fppPowerCycleRebootBtn').disabled = !ready;
+  }
+
+  function showFppRebootPane() {
+    if (!adminSession) return;
+    showPane('fppRebootPane', 1);
+    if (!fppOutletReady) checkFppOutlet();
+  }
+
+  async function checkFppOutlet() {
+    if (!adminSession || fppOutletCheckPending) return;
+    fppOutletCheckPending = true;
+    $('fppOutletCheckBtn').disabled = true;
+    setFppOutletReady(false);
+    $('fppPowerMsg').textContent = 'Checking Tuya cloud and smart outlet...';
+    try {
+      const r = await postJSON('/api/fpp-power/check', { token: adminSession.token });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (Number.isInteger(r.data.shutdown_delay_seconds)) {
+        fppShutdownDelaySeconds = r.data.shutdown_delay_seconds;
+      }
+      if (!r.data.ok || !r.data.outlet) {
+        $('fppPowerMsg').textContent = r.data.message || 'Smart outlet is not reachable';
+        return;
+      }
+      setFppOutletReady(true);
+      const state = r.data.outlet.is_on === null
+        ? 'state unknown' : (r.data.outlet.is_on ? 'on' : 'off');
+      $('fppPowerMsg').textContent =
+        'Smart outlet is reachable and ' + state + ' (' +
+        r.data.outlet.switch_code + ').';
+    } catch (e) {
+      $('fppPowerMsg').textContent = 'Could not contact the kiosk server';
+    } finally {
+      fppOutletCheckPending = false;
+      $('fppOutletCheckBtn').disabled = false;
+    }
+  }
+
+  async function pollFppPowerStatus() {
+    if (!adminSession) return;
+    try {
+      const r = await postJSON('/api/fpp-power/status', { token: adminSession.token });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok || !r.data.operation) return;
+      if (Number.isInteger(r.data.shutdown_delay_seconds)) {
+        fppShutdownDelaySeconds = r.data.shutdown_delay_seconds;
+      }
+      const operation = r.data.operation;
+      $('fppPowerMsg').textContent = operation.message || 'FPP power action in progress';
+      if (['checking', 'waiting', 'waiting_to_power_on'].includes(operation.status)) {
+        fppPowerPollTimer = setTimeout(pollFppPowerStatus, 1000);
+      }
+    } catch (e) {
+      $('fppPowerMsg').textContent = 'Could not read FPP power action status';
+    }
+  }
+
+  async function sendFppPowerAction(action, mode) {
+    if (!adminSession) return;
+    if ((action === 'shutdown' || action === 'on' || mode === 'power_cycle') &&
+        !fppOutletReady) {
+      $('fppPowerMsg').textContent = 'Check that the smart outlet is reachable first';
+      return;
+    }
+    let confirmation;
+    if (action === 'shutdown') {
+      confirmation = 'Shut down FPP, then turn off its outlet after ' +
+        fppShutdownDelaySeconds +
+        ' seconds? The bridge router will also lose power.';
+    } else if (action === 'on') {
+      confirmation = 'Turn on the FPP outlet? This also powers the bridge router.';
+    } else if (mode === 'power_cycle') {
+      confirmation = 'Gracefully shut down FPP, wait ' +
+        fppShutdownDelaySeconds +
+        ' seconds, then power-cycle the outlet and bridge router?';
+    } else {
+      confirmation = 'Send FPP a software reboot command? The smart outlet will stay on.';
+    }
+    if (!window.confirm(confirmation)) return;
+
+    if (action === 'reboot') showPane('powerPane', -1);
+    $('fppPowerMsg').textContent = 'Sending FPP power request...';
+    try {
+      const body = { token: adminSession.token };
+      if (mode) body.mode = mode;
+      const r = await postJSON('/api/fpp-power/' + action, body);
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok) {
+        $('fppPowerMsg').textContent = r.data.message || 'Could not perform FPP power action';
+        return;
+      }
+      $('fppPowerMsg').textContent = r.data.message || 'FPP power action accepted';
+      if (r.status === 202) {
+        clearTimeout(fppPowerPollTimer);
+        fppPowerPollTimer = setTimeout(pollFppPowerStatus, 1000);
+      }
+    } catch (e) {
+      $('fppPowerMsg').textContent = 'Could not contact the kiosk server';
+    }
+  }
+
   function enterSleep() {
     wakePending = true;
     $('kioskScreen').inert = true;
@@ -2443,6 +2591,7 @@
     ['settingVolumeMax', 'number', 3],
     ['settingVolumeStep', 'number', 3],
     ['settingIdleTimeout', 'number', 3],
+    ['settingFppShutdownDelay', 'number', 3],
     ['settingTimezone', 'text', 128],
     ['settingNtpServer', 'text', 253],
     ['kioskTimeInput', 'datetime', 16],
@@ -2463,6 +2612,15 @@
   $('lockBtn').addEventListener('click', showMenu);
   $('qDone').addEventListener('click', showMenu);
   $('powerBackBtn').addEventListener('click', showMenu);
+  $('fppOutletCheckBtn').addEventListener('click', checkFppOutlet);
+  $('fppRebootChoiceBtn').addEventListener('click', showFppRebootPane);
+  $('fppShutdownBtn').addEventListener('click', () => sendFppPowerAction('shutdown'));
+  $('fppOutletOnBtn').addEventListener('click', () => sendFppPowerAction('on'));
+  $('fppSoftwareRebootBtn').addEventListener('click', () =>
+    sendFppPowerAction('reboot', 'software'));
+  $('fppPowerCycleRebootBtn').addEventListener('click', () =>
+    sendFppPowerAction('reboot', 'power_cycle'));
+  $('fppRebootBackBtn').addEventListener('click', () => showPane('powerPane', -1));
   $('volDown').addEventListener('click', () => setVol(curVol - adminSession.step));
   $('volUp').addEventListener('click', () => setVol(curVol + adminSession.step));
   $('slider').addEventListener('input', (e) => setVol(parseInt(e.target.value, 10), false));

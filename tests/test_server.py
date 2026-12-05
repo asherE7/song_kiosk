@@ -36,6 +36,33 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid settings"):
                 kiosk.load_settings(path)
 
+    def test_migrates_settings_without_fpp_shutdown_delay(self):
+        legacy = dict(kiosk.DEFAULT_SETTINGS)
+        del legacy["fpp_shutdown_delay_seconds"]
+
+        normalized = kiosk.validate_settings(legacy)
+
+        self.assertEqual(normalized["fpp_shutdown_delay_seconds"], 30)
+        for value in (4, 301, True):
+            settings = dict(normalized, fpp_shutdown_delay_seconds=value)
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                kiosk.validate_settings(settings)
+
+    def test_persists_default_shutdown_delay_when_loading_legacy_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "settings.json")
+            legacy = dict(kiosk.DEFAULT_SETTINGS)
+            del legacy["fpp_shutdown_delay_seconds"]
+            with open(path, "w", encoding="utf-8") as settings_file:
+                json.dump(legacy, settings_file)
+
+            loaded = kiosk.load_settings(path)
+
+            self.assertEqual(loaded["fpp_shutdown_delay_seconds"], 30)
+            with open(path, encoding="utf-8") as settings_file:
+                saved = json.load(settings_file)
+            self.assertEqual(saved["fpp_shutdown_delay_seconds"], 30)
+
     def test_validates_time_settings_with_manual_kiosk_clock(self):
         settings = {
             "timezone": "America/Los_Angeles",
@@ -114,6 +141,115 @@ class TimeHelperTests(unittest.TestCase):
         self.assertEqual(request.full_url, "http://fpp.local/api/settings/ntpServer")
         self.assertEqual(request.data, b"pool.ntp.org")
         self.assertEqual(opener.open.call_args.kwargs["timeout"], 8)
+
+
+class FPPPowerTests(unittest.TestCase):
+    def test_fpp_system_power_uses_documented_post_endpoint(self):
+        response = io.BytesIO(b'{"status":"OK"}')
+        opener = SimpleNamespace(open=Mock(return_value=response))
+        with patch.object(kiosk, "fpp_opener", return_value=opener), \
+             patch.object(kiosk, "FPP_URL", "http://fpp.local"):
+            result = kiosk.fpp_system_power("shutdown")
+
+        self.assertEqual(result, {"status": "OK"})
+        request, = opener.open.call_args.args
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.full_url, "http://fpp.local/api/system/shutdown")
+
+    def test_outlet_power_cycle_turns_off_then_on_after_delay(self):
+        kiosk.fpp_power_operation.update(
+            id="test-operation", action="reboot_power_cycle",
+            status="waiting", message="")
+        with patch.object(kiosk.time, "sleep") as sleep, \
+             patch.object(kiosk, "set_tuya_outlet") as set_outlet:
+            kiosk.run_fpp_power_sequence("test-operation", "power_cycle", 30, "switch_1")
+
+        self.assertEqual(sleep.call_args_list, [call(30), call(5)])
+        self.assertEqual(set_outlet.call_args_list, [
+            call(False, "switch_1"), call(True, "switch_1"),
+        ])
+        self.assertEqual(kiosk.fpp_power_operation["status"], "complete")
+
+    def test_outlet_failure_attempts_power_restore_and_is_reported(self):
+        kiosk.fpp_power_operation.update(
+            id="test-operation", action="reboot_power_cycle",
+            status="waiting", message="")
+        with patch.object(kiosk.time, "sleep"), \
+             patch.object(
+                 kiosk, "set_tuya_outlet",
+                 side_effect=kiosk.TuyaAPIError("offline")) as set_outlet:
+            kiosk.run_fpp_power_sequence("test-operation", "power_cycle", 30, "switch_1")
+
+        self.assertEqual(set_outlet.call_args_list, [
+            call(False, "switch_1"), call(True, "switch_1"),
+        ])
+        self.assertEqual(kiosk.fpp_power_operation["status"], "failed")
+        self.assertIn(
+            "automatic power restore also failed",
+            kiosk.fpp_power_operation["message"])
+
+
+class TuyaAPITests(unittest.TestCase):
+    def setUp(self):
+        self.settings = {
+            "TUYA_API_URL": kiosk.TUYA_API_URL,
+            "TUYA_ACCESS_ID": kiosk.TUYA_ACCESS_ID,
+            "TUYA_ACCESS_SECRET": kiosk.TUYA_ACCESS_SECRET,
+            "TUYA_DEVICE_ID": kiosk.TUYA_DEVICE_ID,
+            "TUYA_SWITCH_CODE": kiosk.TUYA_SWITCH_CODE,
+        }
+        kiosk.TUYA_API_URL = "https://openapi.tuyaus.com"
+        kiosk.TUYA_ACCESS_ID = "test-client"
+        kiosk.TUYA_ACCESS_SECRET = "test-secret"
+        kiosk.TUYA_DEVICE_ID = "device-123"
+        kiosk.TUYA_SWITCH_CODE = None
+        kiosk.tuya_token.update(value=None, expires_at=0.0, config_key=None)
+
+    def tearDown(self):
+        for name, value in self.settings.items():
+            setattr(kiosk, name, value)
+        kiosk.tuya_token.update(value=None, expires_at=0.0, config_key=None)
+
+    def test_device_status_uses_cloud_diagnostic_and_finds_switch_point(self):
+        responses = [
+            io.BytesIO(
+                b'{"success":true,"result":{"access_token":"token","expire_time":7200}}'),
+            io.BytesIO(b'{"success":true,"result":{"online":true}}'),
+            io.BytesIO(
+                b'{"success":true,"result":[{"code":"switch_1","value":false}]}'),
+        ]
+        with patch.object(
+                kiosk.urllib.request, "urlopen", side_effect=responses) as open_url:
+            result = kiosk.tuya_device_status()
+
+        self.assertEqual(result, {
+            "online": True, "switch_code": "switch_1", "is_on": False,
+        })
+        self.assertEqual(open_url.call_count, 3)
+        self.assertIn("/v1.0/iot-03/devices/device-123/status",
+                      open_url.call_args_list[-1].args[0].full_url)
+
+    def test_device_status_requires_explicit_code_when_switches_are_ambiguous(self):
+        responses = [
+            io.BytesIO(
+                b'{"success":true,"result":{"access_token":"token","expire_time":7200}}'),
+            io.BytesIO(b'{"success":true,"result":{"online":true}}'),
+            io.BytesIO(
+                b'{"success":true,"result":['
+                b'{"code":"switch_1","value":false},'
+                b'{"code":"switch_2","value":true}]}'),
+        ]
+        with patch.object(kiosk.urllib.request, "urlopen", side_effect=responses):
+            with self.assertRaisesRegex(kiosk.TuyaAPIError, "TUYA_SWITCH_CODE"):
+                kiosk.tuya_device_status()
+
+    def test_tuya_endpoint_must_be_https_and_regional(self):
+        kiosk.TUYA_API_URL = "http://example.invalid"
+        with self.assertRaisesRegex(kiosk.TuyaAPIError, "regional endpoint"):
+            kiosk.tuya_configuration()
+        kiosk.TUYA_API_URL = "https://["
+        with self.assertRaisesRegex(kiosk.TuyaAPIError, "TUYA_API_URL is invalid"):
+            kiosk.tuya_configuration()
 
 
 class AuthorizationTests(unittest.TestCase):
@@ -231,6 +367,8 @@ class HttpRequestTests(unittest.TestCase):
             kiosk.queue.clear()
             kiosk.flags["paused"] = False
             kiosk.latest.update(ok=True, status="idle", playlist=None, volume=None, queue_error=None)
+            kiosk.fpp_power_operation.update(
+                id=None, action=None, status="idle", message="")
         self.httpd = kiosk.KioskHTTPServer(("127.0.0.1", 0), kiosk.Handler)
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
@@ -242,6 +380,8 @@ class HttpRequestTests(unittest.TestCase):
         self.thread.join(timeout=2)
         with kiosk.lock:
             kiosk.queue.clear()
+            kiosk.fpp_power_operation.update(
+                id=None, action=None, status="idle", message="")
         kiosk.apply_settings(self.original_settings)
         kiosk.ADMIN_PIN = self.original_admin_pin
         kiosk.admin_pin_hash = self.original_admin_pin_hash
@@ -403,6 +543,120 @@ class HttpRequestTests(unittest.TestCase):
         self.assertEqual(status, 502)
         self.assertIn(b"Could not load playlists from FPP", body)
 
+    def test_fpp_outlet_check_requires_admin_and_reports_reachability(self):
+        outlet = {"online": True, "switch_code": "switch_1", "is_on": False}
+        with patch.object(kiosk, "tuya_device_status", return_value=outlet) as check:
+            status, _ = self.post("/api/fpp-power/check", {})
+            self.assertEqual(status, 403)
+            check.assert_not_called()
+
+            status, body = self.post(
+                "/api/fpp-power/check", {"token": self.manager_token()})
+
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertEqual(result["outlet"], outlet)
+        self.assertEqual(result["shutdown_delay_seconds"], 30)
+        check.assert_called_once()
+
+    def test_fpp_shutdown_requires_reachable_outlet_before_fpp_command(self):
+        with patch.object(
+                kiosk, "tuya_device_status",
+                side_effect=kiosk.TuyaAPIError("Tuya reports the smart outlet offline")), \
+             patch.object(kiosk, "fpp_system_power") as fpp_power:
+            status, body = self.post("/api/fpp-power/shutdown", {
+                "token": self.manager_token(),
+            })
+
+        self.assertEqual(status, 502)
+        self.assertIn(b"smart outlet offline", body)
+        fpp_power.assert_not_called()
+        self.assertEqual(kiosk.fpp_power_operation["status"], "failed")
+
+    def test_fpp_shutdown_schedules_outlet_off_only_after_graceful_shutdown(self):
+        outlet = {"online": True, "switch_code": "switch_1", "is_on": True}
+        with patch.object(kiosk, "tuya_device_status", return_value=outlet), \
+             patch.object(kiosk, "fpp_system_power") as fpp_power, \
+             patch.object(kiosk, "schedule_fpp_power_sequence") as schedule:
+            status, body = self.post("/api/fpp-power/shutdown", {
+                "token": self.manager_token(),
+            })
+
+        self.assertEqual(status, 202)
+        self.assertTrue(json.loads(body)["ok"])
+        fpp_power.assert_called_once_with("shutdown")
+        schedule.assert_called_once_with(
+            kiosk.fpp_power_operation["id"], "shutdown", 30, "switch_1")
+
+    def test_fpp_software_reboot_does_not_require_outlet_control(self):
+        with patch.object(kiosk, "tuya_device_status") as outlet_check, \
+             patch.object(kiosk, "fpp_system_power") as fpp_power:
+            status, body = self.post("/api/fpp-power/reboot", {
+                "token": self.manager_token(), "mode": "software",
+            })
+
+        self.assertEqual(status, 200)
+        self.assertIn(b"software reboot requested", body)
+        fpp_power.assert_called_once_with("reboot")
+        outlet_check.assert_not_called()
+
+    def test_fpp_rejects_an_overlapping_power_action(self):
+        with kiosk.lock:
+            kiosk.fpp_power_operation.update(
+                id="active-operation", action="shutdown",
+                status="waiting", message="")
+        with patch.object(kiosk, "fpp_system_power") as fpp_power:
+            status, body = self.post("/api/fpp-power/reboot", {
+                "token": self.manager_token(), "mode": "software",
+            })
+
+        self.assertEqual(status, 409)
+        self.assertIn(b"already in progress", body)
+        fpp_power.assert_not_called()
+
+    def test_fpp_power_cycle_validates_mode_and_uses_configured_delay(self):
+        status, body = self.post("/api/fpp-power/reboot", {
+            "token": self.manager_token(), "mode": "invalid",
+        })
+        self.assertEqual(status, 400)
+        self.assertIn(b"supported FPP reboot method", body)
+
+        outlet = {"online": True, "switch_code": "switch_1", "is_on": True}
+        with kiosk.lock:
+            kiosk.settings["fpp_shutdown_delay_seconds"] = 45
+        try:
+            with patch.object(kiosk, "tuya_device_status", return_value=outlet), \
+                 patch.object(kiosk, "fpp_system_power") as fpp_power, \
+                 patch.object(kiosk, "schedule_fpp_power_sequence") as schedule:
+                status, _ = self.post("/api/fpp-power/reboot", {
+                    "token": self.manager_token(), "mode": "power_cycle",
+                })
+        finally:
+            with kiosk.lock:
+                kiosk.settings["fpp_shutdown_delay_seconds"] = 30
+
+        self.assertEqual(status, 202)
+        fpp_power.assert_called_once_with("shutdown")
+        schedule.assert_called_once_with(
+            kiosk.fpp_power_operation["id"], "power_cycle", 45, "switch_1")
+
+    def test_fpp_outlet_power_on_requires_admin_and_checks_before_command(self):
+        outlet = {"online": True, "switch_code": "switch_1", "is_on": False}
+        with patch.object(kiosk, "tuya_device_status", return_value=outlet) as check, \
+             patch.object(kiosk, "set_tuya_outlet") as set_outlet:
+            status, _ = self.post("/api/fpp-power/on", {})
+            self.assertEqual(status, 403)
+            set_outlet.assert_not_called()
+
+            status, body = self.post("/api/fpp-power/on", {
+                "token": self.manager_token(),
+            })
+
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        check.assert_called_once()
+        set_outlet.assert_called_once_with(True, "switch_1")
+
     def test_settings_read_requires_admin_token_and_never_returns_pin_material(self):
         status, body = self.post("/api/settings/read", {})
         self.assertEqual(status, 403)
@@ -558,6 +812,7 @@ class HttpRequestTests(unittest.TestCase):
             "volume_max": 90,
             "volume_step": 10,
             "idle_timeout_seconds": 75,
+            "fpp_shutdown_delay_seconds": 45,
         })
 
         status, body = self.post(
@@ -570,6 +825,7 @@ class HttpRequestTests(unittest.TestCase):
         self.assertEqual(kiosk.VOLUME_STEP, 10)
         kiosk.load_settings()
         self.assertEqual(kiosk.settings["idle_timeout_seconds"], 75)
+        self.assertEqual(kiosk.settings["fpp_shutdown_delay_seconds"], 45)
         unlocked, status = kiosk.try_unlock("573924", "admin")
         self.assertEqual(status, 200)
         self.assertEqual(
