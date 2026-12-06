@@ -6,15 +6,32 @@ Follow these steps in order. This guide assumes you are new to the kiosk setup. 
 
 - The kiosk talks to FPP at `http://192.168.50.141`.
 - The kiosk talks to Tuya's cloud service to check and control the smart outlet.
+- The kiosk sends outlet on/off commands through Tuya's documented v2 **Send Property** API.
 - The outlet powers both FPP and the bridge router. Turning it off interrupts power to both.
+- Tuya device checks and outlet commands use Tuya's v2 Cloud/Thing API, matching the `/v2.0/cloud/thing/{device_id}` endpoint that succeeded in your API Explorer test.
 
 The kiosk's normal automated tests do not operate real devices. Live power tests are optional and can interrupt your show/network. Do not do them until you are ready for that interruption.
+
+## Important: this Tuya setup needs a phone or tablet
+
+The standard Tuya cloud setup used by this kiosk requires linking the Tuya Smart/Smart Life app account to the cloud project. Tuya's normal linking process displays a QR code in the developer portal and requires the Tuya/Smart Life app to scan it and approve the link.
+
+You said you do not have your own phone or tablet. Borrowing one temporarily is enough to complete Steps 2 and 5. If you cannot borrow one at all, you cannot complete the standard setup: creating the developer project and copying its Access ID/Secret is not enough. Until the app account is linked, the project will not have the outlet available to the kiosk, and you will not have a usable device ID.
+
+Do not enter made-up IDs, install an unofficial QR-scanning tool, or try the kiosk's live power buttons as a workaround. There is no phone-free linking method verified by this guide.
+
+Your practical choices are:
+
+1. **Borrow a phone or tablet once.** Use the steps below to sign in to your own Tuya app account, pair/link the outlet, and approve the cloud-project QR code. Do not use the lender's Tuya account. You can sign out and return the device afterward; the app account remains linked to the cloud project.
+2. **If no phone or tablet can be used, change the integration.** Use a smart outlet with an official desktop/browser setup or documented local/API control that does not require Tuya app-account linking, or arrange for Tuya to confirm a supported browser-only linking method for your account. The kiosk's current Tuya integration will need to be adapted to that alternative before it can control the outlet.
+
+Until one of these is resolved, you can still check the FPP address and run the automated tests, but Tuya outlet setup and live outlet controls cannot be completed.
 
 ## Before you start
 
 You need:
 
-- The phone app that controls your smart outlet. It is usually called **Tuya Smart** or **Smart Life**; use the one named in the outlet's manual.
+- Temporary access to a phone/tablet that can run the app named in the outlet's manual, usually **Tuya Smart** or **Smart Life**. Borrowing one for the setup is enough; the kiosk does not need a phone afterward.
 - A Tuya developer account. This can be a separate login from your phone app account.
 - Access to the kiosk Raspberry Pi, either with its screen/keyboard or your normal SSH login.
 - The FPP login username and password.
@@ -31,15 +48,16 @@ You need:
 
 The kiosk Pi also needs to be able to reach this address on your local network.
 
-## Step 2: Add the outlet to its phone app
+## Step 2: Add the outlet to its phone app (requires a phone or tablet)
 
 Skip this step if the outlet is already in the app and you can see it there.
 
-1. Install/open the app named in the outlet manual. Common apps are **Tuya Smart** and **Smart Life**.
-2. Sign in and select the home where you want the outlet to appear.
-3. Put the outlet into pairing mode using the instructions for the XH-TW1P. In the app, choose **Add Device** and follow its prompts to connect the outlet to your home Wi-Fi.
-4. If asked which Wi-Fi band to use, follow the outlet manual; many Tuya Wi-Fi plugs require 2.4 GHz.
-5. Give the outlet an easy-to-recognize name, such as `FPP and Bridge Router`.
+1. On the borrowed phone/tablet, install/open the app named in the outlet manual. Common apps are **Tuya Smart** and **Smart Life**.
+2. Sign in to **your own** Tuya/Smart Life account, the account that should own the plug. Type the password yourself; do not send it to the person lending the phone. Do not use the lender's account.
+3. Select the home where you want the outlet to appear.
+4. Put the outlet into pairing mode using the instructions for the XH-TW1P. In the app, choose **Add Device** and follow its prompts to connect the outlet to your home Wi-Fi.
+5. If asked which Wi-Fi band to use, follow the outlet manual; many Tuya Wi-Fi plugs require 2.4 GHz.
+6. Give the outlet an easy-to-recognize name, such as `FPP and Bridge Router`.
 
 Before trying the app's on/off button, check that it is safe to interrupt FPP and the bridge router. If you are not ready for that, do not switch the outlet off yet.
 
@@ -66,24 +84,26 @@ An API is how the kiosk asks Tuya for the outlet's status and tells it to switch
 1. Open the cloud project you just created.
 2. Find **Service API**, **API Services**, or a similarly named section.
 3. Add/authorize these two services:
-   - **Authorization**
+   - **Authorization Token Management** (some portal versions label this **Authorization**)
    - **IoT Core**
 4. If Tuya displays subscription, trial, or pricing terms, review them before accepting. The kiosk needs permission to read device status and send device commands.
 
 Tuya may rename or rearrange these menus. If the portal does not offer these API services, do not guess at another paid product; check Tuya's current portal help.
 
-## Step 5: Connect your phone app account to the cloud project
+## Step 5: Connect your phone app account to the cloud project (requires a phone or tablet)
 
 This step lets the cloud project see devices already paired in the phone app.
 
 1. In the project, open **Devices**.
 2. Choose **Link Tuya App Account** or **Link App Account**.
 3. Choose **Add App Account**. A QR code should appear on the computer screen.
-4. On your phone, open the same Tuya Smart/Smart Life app that contains the outlet. Tap the **+** or scan icon and scan the QR code. Confirm the login/link request in the app.
+4. On the borrowed phone/tablet, open the same Tuya Smart/Smart Life app and account that contains the outlet. Use the app's built-in QR scanner (often under **Me/Profile** or the **+** button) to scan the code. Confirm the login/link request in the app.
 5. Go back to the computer. Confirm the app account is listed as linked, then open its device list.
 6. Find the outlet by the name you gave it in Step 2.
 
 If you do not see the outlet, check that you linked the correct app account, confirmed the request on the phone, and chose the matching data center when you created the project.
+
+After the portal shows the account and outlet, the one-time phone setup is finished. Do not remove the outlet from your Tuya account or unlink the app account from the cloud project. Sign out of the borrowed phone and do not save your password on it. The kiosk talks to Tuya's cloud directly; it does not need the phone to stay available.
 
 ## Step 6: Copy the three values the kiosk needs
 
@@ -207,6 +227,8 @@ The following actions affect real equipment:
 - **Graceful Shutdown + Outlet Cycle** shuts FPP down, waits the configured delay, turns the outlet off for five seconds, then turns it back on. The bridge router loses power during the cycle.
 - **Turn FPP Outlet On** sends the Tuya command to restore outlet power.
 
+Kiosk Pi shutdown/reboot, FPP shutdown/reboot, outlet power-on, and outlet-cycle actions use a slide-to-confirm control. Drag the slider handle all the way to the end; releasing early resets it and cancels the action.
+
 Only test these during a time when FPP and the bridge router can be offline. If the kiosk loses its internet/network connection when the bridge router is off, the remote power-on command may not reach Tuya; be ready to restore the outlet using its physical button or a working Tuya app/network path.
 
 The FPP shutdown delay is changed in the kiosk's Settings screen. It can be set from 5 to 300 seconds; the default is 30 seconds. The outlet is powered off only after FPP accepts its graceful shutdown request and this delay finishes.
@@ -216,7 +238,10 @@ The FPP shutdown delay is changed in the kiosk's Settings screen. It can be set 
 | What you see | What to check |
 | --- | --- |
 | `Configure TUYA_...` | Reopen `/etc/songkiosk.env`; check spelling and that values are on the kiosk Pi. Restart `songkiosk.service` after editing. |
-| Tuya API rejects the request | Check Access ID, Access Secret, API authorization, and that `TUYA_API_URL` matches the project's data center. |
+| Tuya API rejects the request, code `1106` | In the same project used for the keys, confirm **IoT Core** and **Authorization Token Management** both show as authorized. Then confirm the app account is linked, the outlet is listed under that project, all three values (Access ID, Access Secret, Device ID) came from that project, and `TUYA_API_URL` matches its data center. The latest `server.py` names which request failed: token, device details, device properties/status, or outlet command. First deploy the updated `server.py`, restart the service, then use **Check Smart Outlet** to test details and status without switching anything off. |
+| Outlet command fails with code `1110` (`illegal param`) | Install the latest `server.py` and restart the service. It sends switch changes using Tuya's v2 **Send Property** endpoint and its required JSON-string `properties` value. Since **Check Smart Outlet** succeeded, do not change the device ID or switch code just for this error. |
+| The kiosk says Tuya did not return the outlet's online status | Make sure the updated `server.py` is installed on the kiosk Pi and restart `songkiosk.service`. The v2 device-details response uses `is_online`; older responses may use `online`. |
+| Tuya API rejects another request | Check Access ID, Access Secret, API authorization, and that `TUYA_API_URL` matches the project's data center. |
 | The outlet is missing from the cloud project | Check that the correct app account was linked, the QR link was confirmed, and project/app regions match. |
 | Tuya says the outlet is offline | Check the outlet in the phone app and confirm the kiosk has internet access to Tuya. |
 | It says it cannot identify one switch | Open the outlet's status in Tuya's device details/API Explorer. Copy the switch's exact `code` value into `TUYA_SWITCH_CODE` in `/etc/songkiosk.env`, then restart the kiosk service. Do not guess this value. |

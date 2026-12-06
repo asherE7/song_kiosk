@@ -463,10 +463,11 @@ def tuya_signed_request(method, path, params, body, access_token):
         "client_id": TUYA_ACCESS_ID,
         "sign": signature,
         "sign_method": "HMAC-SHA256",
-        "access_token": access_token,
         "t": timestamp,
         "Content-Type": "application/json",
     }
+    if access_token:
+        headers["access_token"] = access_token
     request = urllib.request.Request(
         TUYA_API_URL + request_path,
         data=body_bytes if body is not None else None,
@@ -487,8 +488,30 @@ def tuya_signed_request(method, path, params, body, access_token):
         raise TuyaAPIError("Tuya API returned invalid JSON") from exc
     if not isinstance(result, dict) or result.get("success") is not True:
         code = result.get("code") if isinstance(result, dict) else None
-        suffix = " (code %s)" % code if code is not None else ""
-        raise TuyaAPIError("Tuya API rejected the request%s" % suffix)
+        message = result.get("msg") if isinstance(result, dict) else None
+        details = []
+        if code is not None:
+            details.append("code %s" % code)
+        if isinstance(message, str) and message:
+            details.append(message)
+        suffix = " (%s)" % "; ".join(details) if details else ""
+        if path == "/v1.0/token":
+            request_name = "token request"
+        elif path.endswith("/shadow/properties/issue"):
+            request_name = "device command"
+        elif path.endswith("/shadow/properties"):
+            request_name = "device properties request"
+        elif path.endswith("/shadow/actions"):
+            request_name = "device command"
+        elif path.endswith("/status"):
+            request_name = "device status request"
+        elif path.endswith("/commands"):
+            request_name = "device command"
+        elif path.startswith("/v2.0/cloud/thing/"):
+            request_name = "device details request"
+        else:
+            request_name = "API request"
+        raise TuyaAPIError("Tuya %s failed%s" % (request_name, suffix))
     return result
 
 
@@ -520,16 +543,26 @@ def tuya_api_request(method, path, params=None, body=None):
 
 
 def tuya_device_status():
-    device_path = "/v1.0/iot-03/devices/" + urllib.parse.quote(TUYA_DEVICE_ID, safe="")
+    device_path = "/v2.0/cloud/thing/" + urllib.parse.quote(TUYA_DEVICE_ID, safe="")
     device_response = tuya_api_request("GET", device_path)
     device = device_response.get("result")
-    if not isinstance(device, dict) or not isinstance(device.get("online"), bool):
+    online = None
+    if isinstance(device, dict):
+        online = device.get("online")
+        if not isinstance(online, bool):
+            online = device.get("is_online")
+    if not isinstance(online, bool):
         raise TuyaAPIError("Tuya did not return the outlet's online status")
-    if not device["online"]:
+    if not online:
         raise TuyaAPIError("Tuya reports the smart outlet offline")
 
-    status_response = tuya_api_request("GET", device_path + "/status")
-    status_items = status_response.get("result")
+    status_response = tuya_api_request(
+        "GET", device_path + "/shadow/properties")
+    status_result = status_response.get("result")
+    if isinstance(status_result, dict):
+        status_items = status_result.get("properties")
+    else:
+        status_items = status_result
     if not isinstance(status_items, list):
         raise TuyaAPIError("Tuya returned invalid outlet status data")
     if TUYA_SWITCH_CODE:
@@ -564,12 +597,10 @@ def tuya_device_status():
 
 
 def set_tuya_outlet(is_on, switch_code):
-    path = (
-        "/v1.0/iot-03/devices/" +
-        urllib.parse.quote(TUYA_DEVICE_ID, safe="") + "/commands"
-    )
+    path = "/v2.0/cloud/thing/" + urllib.parse.quote(
+        TUYA_DEVICE_ID, safe="") + "/shadow/properties/issue"
     tuya_api_request("POST", path, body={
-        "commands": [{"code": switch_code, "value": bool(is_on)}],
+        "properties": json.dumps({switch_code: bool(is_on)}, separators=(",", ":")),
     })
 
 

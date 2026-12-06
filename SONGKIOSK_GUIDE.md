@@ -299,14 +299,14 @@ The Kiosk Pi reboot and shutdown buttons only work after this step. The kiosk we
    sudo systemctl status songkiosk.service
    ```
 
-Kiosk-Pi reboot and shutdown remain guarded by the shared admin PIN session and a second tap. Sleep displays an animated Falcon Christmas screensaver in the browser; it does not power down the display hardware, and audio plus the server continue running. Tap the screen and enter the admin PIN to wake.
+Kiosk-Pi reboot and shutdown remain guarded by the shared admin PIN session and a slide-to-confirm control. Sleep displays an animated Falcon Christmas screensaver in the browser; it does not power down the display hardware, and audio plus the server continue running. Tap the screen and enter the admin PIN to wake.
 
 ### FPP Pi and Tuya smart outlet
 
 1. Follow the [beginner FPP and Tuya setup guide](FPP_REMOTE_POWER_IMPLEMENTATION_GUIDE.md) to pair the XH-TW1P, create the cloud project, authorize APIs, link the app account, and obtain the credentials. Add the four required `TUYA_*` values to `/etc/songkiosk.env`; restart the service after changing them.
 2. Open **Menu → Power** and tap **Check Smart Outlet**. The kiosk confirms the Tuya cloud can see the outlet and discovers its switch data point. If the check reports multiple or no switch data points, set `TUYA_SWITCH_CODE` to the switch code returned for that outlet in Tuya and restart the service. FPP outlet actions stay unavailable until this diagnostic succeeds.
 3. Use **Settings** to adjust **Delay before FPP outlet turns off** (5–300 seconds; default 30). On shutdown, the kiosk first sends FPP its documented graceful OS shutdown command, then waits this delay before turning the outlet off. The bridge router also loses power. **Turn FPP Outlet On** restores power later; shutdown does not automatically turn it back on.
-4. **Reboot FPP** opens a choice: **Software Reboot** leaves the outlet on, or **Graceful Shutdown + Outlet Cycle** waits the configured delay, turns the outlet off for five seconds, and turns it back on to boot FPP and the bridge router. Each choice and the shutdown/power-on actions require a confirmation dialog.
+4. **Reboot FPP** opens a choice: **Software Reboot** leaves the outlet on, or **Graceful Shutdown + Outlet Cycle** waits the configured delay, turns the outlet off for five seconds, and turns it back on to boot FPP and the bridge router. FPP shutdown/reboot, outlet power-on, and outlet-cycle actions require sliding the confirmation control all the way to the end; releasing early cancels the action.
 
 The kiosk's normal tests mock FPP and Tuya requests and never actuate either device. Confirm outlet reachability with **Check Smart Outlet** on the installed kiosk before using power actions. If the diagnostic fails, verify the Tuya project region, enabled APIs, linked app account, device ID, and the kiosk's home-network internet connection. Never expose the Tuya secret or FPP password to the browser or source control.
 

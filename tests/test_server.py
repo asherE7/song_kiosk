@@ -210,11 +210,46 @@ class TuyaAPITests(unittest.TestCase):
             setattr(kiosk, name, value)
         kiosk.tuya_token.update(value=None, expires_at=0.0, config_key=None)
 
+    def test_token_request_omits_access_token_header(self):
+        response = io.BytesIO(
+            b'{"success":true,"result":{"access_token":"token","expire_time":7200}}')
+        with patch.object(kiosk.urllib.request, "urlopen", return_value=response) as open_url:
+            config_key = kiosk.tuya_configuration()[1]
+            kiosk.tuya_access_token(config_key)
+
+        headers = {
+            name.lower(): value
+            for name, value in open_url.call_args.args[0].headers.items()
+        }
+        self.assertNotIn("access_token", headers)
+
+    def test_authenticated_request_includes_access_token_header(self):
+        response = io.BytesIO(b'{"success":true,"result":{}}')
+        with patch.object(kiosk.urllib.request, "urlopen", return_value=response) as open_url:
+            kiosk.tuya_signed_request(
+                "GET", "/v1.0/example", None, None, "test-token")
+
+        headers = {
+            name.lower(): value
+            for name, value in open_url.call_args.args[0].headers.items()
+        }
+        self.assertEqual(headers["access_token"], "test-token")
+
+    def test_tuya_api_error_includes_error_message(self):
+        response = io.BytesIO(
+            b'{"success":false,"code":1106,"msg":"permission deny"}')
+        with patch.object(kiosk.urllib.request, "urlopen", return_value=response):
+            with self.assertRaisesRegex(
+                    kiosk.TuyaAPIError,
+                    "Tuya token request failed \\(code 1106; permission deny\\)"):
+                kiosk.tuya_signed_request(
+                    "GET", "/v1.0/token", {"grant_type": 1}, None, "")
+
     def test_device_status_uses_cloud_diagnostic_and_finds_switch_point(self):
         responses = [
             io.BytesIO(
                 b'{"success":true,"result":{"access_token":"token","expire_time":7200}}'),
-            io.BytesIO(b'{"success":true,"result":{"online":true}}'),
+            io.BytesIO(b'{"success":true,"result":{"is_online":true}}'),
             io.BytesIO(
                 b'{"success":true,"result":[{"code":"switch_1","value":false}]}'),
         ]
@@ -226,14 +261,16 @@ class TuyaAPITests(unittest.TestCase):
             "online": True, "switch_code": "switch_1", "is_on": False,
         })
         self.assertEqual(open_url.call_count, 3)
-        self.assertIn("/v1.0/iot-03/devices/device-123/status",
-                      open_url.call_args_list[-1].args[0].full_url)
+        self.assertTrue(open_url.call_args_list[1].args[0].full_url.endswith(
+            "/v2.0/cloud/thing/device-123"))
+        self.assertTrue(open_url.call_args_list[2].args[0].full_url.endswith(
+            "/v2.0/cloud/thing/device-123/shadow/properties"))
 
     def test_device_status_requires_explicit_code_when_switches_are_ambiguous(self):
         responses = [
             io.BytesIO(
                 b'{"success":true,"result":{"access_token":"token","expire_time":7200}}'),
-            io.BytesIO(b'{"success":true,"result":{"online":true}}'),
+            io.BytesIO(b'{"success":true,"result":{"is_online":true}}'),
             io.BytesIO(
                 b'{"success":true,"result":['
                 b'{"code":"switch_1","value":false},'
@@ -242,6 +279,25 @@ class TuyaAPITests(unittest.TestCase):
         with patch.object(kiosk.urllib.request, "urlopen", side_effect=responses):
             with self.assertRaisesRegex(kiosk.TuyaAPIError, "TUYA_SWITCH_CODE"):
                 kiosk.tuya_device_status()
+
+    def test_set_outlet_uses_shadow_actions_endpoint(self):
+        responses = [
+            io.BytesIO(
+                b'{"success":true,"result":{"access_token":"token","expire_time":7200}}'),
+            io.BytesIO(b'{"success":true,"result":{}}'),
+        ]
+        with patch.object(
+                kiosk.urllib.request, "urlopen", side_effect=responses) as open_url:
+            kiosk.set_tuya_outlet(True, "switch_1")
+
+        request = open_url.call_args_list[-1].args[0]
+        self.assertEqual(
+            request.full_url,
+            "https://openapi.tuyaus.com/v2.0/cloud/thing/device-123/shadow/properties/issue")
+        body = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(
+            json.loads(body["properties"]),
+            {"switch_1": True})
 
     def test_tuya_endpoint_must_be_https_and_regional(self):
         kiosk.TUYA_API_URL = "http://example.invalid"
