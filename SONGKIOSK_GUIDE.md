@@ -299,7 +299,7 @@ The Kiosk Pi reboot and shutdown buttons only work after this step. The kiosk we
    sudo systemctl status songkiosk.service
    ```
 
-Kiosk-Pi reboot and shutdown remain guarded by the shared admin PIN session and a slide-to-confirm control. Sleep displays an animated Falcon Christmas screensaver in the browser; it does not power down the display hardware, and audio plus the server continue running. Tap the screen and enter the admin PIN to wake.
+Kiosk-Pi reboot, shutdown, and sleep are guarded by the shared admin PIN session and a slide-to-confirm control. Sleep displays an animated Falcon Christmas screensaver in the browser; it does not power down the display hardware, and audio plus the server continue running. Tap the screen and enter the admin PIN to wake.
 
 ### FPP Pi and Tuya smart outlet
 

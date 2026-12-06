@@ -2455,7 +2455,7 @@
     setPowerSlidePosition(0);
   }
 
-  function showPowerConfirmation(title, message, prompt, action) {
+  function showSlideConfirmation(title, message, prompt, action) {
     if (!adminSession || powerSlideBusy) return;
     const handle = $('powerSlideHandle');
     powerSlideContext = { returnPane: activePane || 'powerPane', action: action };
@@ -2546,7 +2546,7 @@
   function requestKioskPowerAction(action) {
     if (!adminSession) return;
     const reboot = action === 'reboot';
-    showPowerConfirmation(
+    showSlideConfirmation(
       reboot ? 'Reboot Kiosk Pi?' : 'Shut Down Kiosk Pi?',
       reboot
         ? 'The kiosk computer will restart. The screen will be unavailable while it reboots.'
@@ -2668,7 +2668,7 @@
       message = 'FPP will restart. The smart outlet and bridge router will stay on.';
       prompt = 'Slide to reboot';
     }
-    showPowerConfirmation(title, message, prompt, () =>
+    showSlideConfirmation(title, message, prompt, () =>
       performFppPowerAction(action, mode));
   }
 
@@ -2703,6 +2703,15 @@
     $('kioskScreen').inert = true;
     lockNow(null);
     transitionVisibility($('sleepScreen'), true, 'block');
+  }
+
+  function requestSleepScreen() {
+    if (!adminSession) return;
+    showSlideConfirmation(
+      'Sleep Kiosk Screen?',
+      'The kiosk screen will be hidden until someone taps the screen and enters the admin PIN.',
+      'Slide to sleep',
+      enterSleep);
   }
 
   function startKiosk() {
@@ -2886,7 +2895,7 @@
   confirmable($('clearBtn'), 'Clear queue', 'Tap again to clear all', () => queueAction('/api/queue/clear'));
   $('rebootBtn').addEventListener('click', () => requestKioskPowerAction('reboot'));
   $('shutdownBtn').addEventListener('click', () => requestKioskPowerAction('shutdown'));
-  confirmable($('sleepBtn'), 'Sleep Screen', 'Tap again to sleep', enterSleep);
+  $('sleepBtn').addEventListener('click', requestSleepScreen);
 
   focusPaneControl($('pinPane'));
 

@@ -227,7 +227,7 @@ The following actions affect real equipment:
 - **Graceful Shutdown + Outlet Cycle** shuts FPP down, waits the configured delay, turns the outlet off for five seconds, then turns it back on. The bridge router loses power during the cycle.
 - **Turn FPP Outlet On** sends the Tuya command to restore outlet power.
 
-Kiosk Pi shutdown/reboot, FPP shutdown/reboot, outlet power-on, and outlet-cycle actions use a slide-to-confirm control. Drag the slider handle all the way to the end; releasing early resets it and cancels the action.
+Kiosk Pi shutdown/reboot/sleep, FPP shutdown/reboot, outlet power-on, and outlet-cycle actions use a slide-to-confirm control. Drag the slider handle all the way to the end; releasing early resets it and cancels the action.
 
 Only test these during a time when FPP and the bridge router can be offline. If the kiosk loses its internet/network connection when the bridge router is off, the remote power-on command may not reach Tuya; be ready to restore the outlet using its physical button or a working Tuya app/network path.
 
