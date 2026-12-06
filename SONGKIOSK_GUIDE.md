@@ -165,6 +165,14 @@ if [ -f /home/kiosk/songkiosk/playlist_config.json ]; then
 fi
 ```
 
+The server also creates `lights_config.json` on first start to remember the idle lights playlist selected from **Menu → Manage Lights**. The idle playlist loops only when FPP is idle and the song queue is empty; queued songs take priority, and the idle lights resume when the queue drains. Preserve this file during updates and ensure it is writable by the service account:
+
+```sh
+if [ -f /home/kiosk/songkiosk/lights_config.json ]; then
+  sudo chown kiosk:kiosk /home/kiosk/songkiosk/lights_config.json
+fi
+```
+
 The server also creates `settings.json` with the current queue, volume, admin-modal inactivity timeout, and FPP outlet shutdown-delay defaults. Existing settings files are migrated to include the new delay. After an admin changes the shared startup/admin PIN, it stores only a salted hash in `admin_pin.json` with owner-only permissions. Preserve these files during updates. If `admin_pin.json` is missing, the server falls back to `ADMIN_PIN` from `/etc/songkiosk.env`.
 
 Open **Menu > Settings** after entering the admin PIN to adjust queue capacity, volume limits and step, the admin inactivity timeout, or the delay before the FPP outlet turns off. The same screen changes the shared startup/admin PIN after verifying the current PIN. Settings and the changed PIN persist across restarts.
@@ -355,14 +363,15 @@ On the Pi's touchscreen, verify:
 5. Admin unlock, volume, and queue controls work as expected. Sleep shows the animated Falcon Christmas screensaver and waking requires the admin PIN.
 6. Open Playlist Manager by tapping the Now playing panel, then Up next twice, then Now playing again, all within five seconds. Confirm a keypad digit updates its dot and Cancel closes the keypad; repeat the sequence, enter the admin PIN, then add/remove/reorder playlists and save. Confirm the home-screen buttons update and the arrangement remains after restarting the service.
 7. Kiosk-Pi reboot/shutdown controls require the sudoers setup in [step 6](#6-set-up-the-kiosk-pi-power-controls-optional). FPP outlet controls require Tuya setup and a successful outlet check. Do not test any power action unless you intend to perform it; outlet actions also affect the bridge router.
+8. Open **Menu → Manage Lights**, choose an FPP playlist, and save. Confirm it starts looping when FPP is idle and the queue is empty. Queue a song and confirm the idle lights stop so the song can play; when the queue empties, confirm the idle lights return. **Clear** removes the idle selection.
 
-The playlist button selection and order are stored in `playlist_config.json`; do not overwrite this file when updating the kiosk. The queue and PIN lockout/session state are in memory. A service restart clears queued songs and active admin tokens. The kiosk is intentionally not accessible from phones or other LAN computers. FPP authentication currently uses HTTP Basic Auth over HTTP, so only use it on a trusted/isolated local network.
+The playlist button selection and order are stored in `playlist_config.json`; do not overwrite this file when updating the kiosk. The idle lights playlist is stored in `lights_config.json`; preserve it too. The queue and PIN lockout/session state are in memory. A service restart clears queued songs and active admin tokens. The kiosk is intentionally not accessible from phones or other LAN computers. FPP authentication currently uses HTTP Basic Auth over HTTP, so only use it on a trusted/isolated local network.
 
 ## Updating an existing installation
 
 1. Keep the existing protected `/etc/songkiosk.env`; do not overwrite it with a project copy.
 2. Run the tests on the development machine.
-3. Transfer and overwrite `server.py`, `index.html`, `startup.html`, `kiosk-start.sh`, `songkiosk_time_control.py`, and the logo. Preserve `playlist_config.json`, `settings.json`, and `admin_pin.json`; they contain the selected playlists, admin settings, and (if changed) the hashed shared PIN. If the time helper changed, reinstall its root-owned copy as described in [clock settings](#enable-kiosk-clock-settings-optional).
+3. Transfer and overwrite `server.py`, `index.html`, `startup.html`, `kiosk-start.sh`, `songkiosk_time_control.py`, and the logo. Preserve `playlist_config.json`, `lights_config.json`, `settings.json`, and `admin_pin.json`; they contain the selected playlists, idle lights playlist, admin settings, and (if changed) the hashed shared PIN. If the time helper changed, reinstall its root-owned copy as described in [clock settings](#enable-kiosk-clock-settings-optional).
 4. Reapply executable permission to `kiosk-start.sh` if necessary.
 5. Restart `songkiosk.service`, check its status and logs, then complete the smoke test above.
 6. Install the service unit and run `daemon-reload` only if `songkiosk.service` itself changed.

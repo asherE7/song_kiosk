@@ -280,6 +280,11 @@
   .pm-row span { min-width: 0; overflow-wrap: anywhere; }
   .pm-empty { padding: 8px; color: #718576; font-size: 16px; }
   #pmMsg { min-height: 24px; color: #a43e35; font-size: 16px; }
+  #lightsMsg { min-height: 24px; color: #a43e35; font-size: 16px; }
+  #lightsMsg.success { color: #2f7a4b; }
+  #lightsSelected .pm-row, #lightsAvailable .pm-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
   #sleepScreen {
     position: fixed;
     inset: 0;
@@ -1022,6 +1027,7 @@
       <div class="menuActions">
         <button id="menuVolBtn" class="quiet">Volume</button>
         <button id="menuQueueBtn" class="quiet">Manage Queue</button>
+        <button id="menuLightsBtn" class="quiet">Manage Lights</button>
         <button id="menuSettingsBtn" class="quiet">Settings</button>
         <button id="menuPowerBtn" class="quiet">Power</button>
         <button id="menuCloseBtn" class="quiet">Close Menu</button>
@@ -1147,6 +1153,26 @@
       <div class="row2"><button id="qDone" class="quiet">Back to Menu</button></div>
     </div>
 
+    <div class="panel" id="lightsPane" style="display:none" inert aria-hidden="true">
+      <h2>Manage Lights</h2>
+      <div id="lightsMsg" role="status" aria-live="polite"></div>
+      <p class="hint">Choose a playlist to loop while no other playlist is playing.
+        Queued songs take priority, and the idle lights resume when the queue is empty.</p>
+      <div class="pmSection">
+        <h3>Idle lights playlist</h3>
+        <div id="lightsSelected" class="pmList"></div>
+      </div>
+      <div class="pmSection">
+        <h3>Available on FPP</h3>
+        <div id="lightsAvailable" class="pmList"></div>
+      </div>
+      <div class="count" id="lightsCount"></div>
+      <div class="row2">
+        <button id="lightsSaveBtn" class="quiet">Save idle lights</button>
+        <button id="lightsBackBtn" class="quiet">Back to Menu</button>
+      </div>
+    </div>
+
     <div class="panel" id="powerPane" style="display:none" inert aria-hidden="true">
       <h2>Power</h2>
       <h3 class="settingsSubhead">Kiosk Pi</h3>
@@ -1237,7 +1263,7 @@
   const visibilityIds = new WeakMap();
   const songAnimationIds = new WeakMap();
   const paneIds = ['pinPane', 'menuPane', 'settingsPane', 'pinChangePane', 'valueEditorPane',
-    'volPane', 'queuePane', 'powerPane', 'fppRebootPane', 'powerConfirmPane', 'playlistPane'];
+    'volPane', 'queuePane', 'lightsPane', 'powerPane', 'fppRebootPane', 'powerConfirmPane', 'playlistPane'];
   const transitionDuration = 280;
   let toastTimer = null;
   let toastHideTimer = null;
@@ -1551,7 +1577,9 @@
       } else {
         banner.style.display = 'none';
       }
-      $('nowText').textContent = st.playing || (st.paused ? 'On hold' : 'Nothing yet');
+      $('nowText').textContent = st.idle_playing
+        ? 'Idle lights'
+        : (st.playing || (st.paused ? 'On hold' : 'Nothing yet'));
       const queuedSongs = st.queue || [];
       const queueItems = st.queue_items || [];
       $('queueText').textContent = (st.paused ? 'ON HOLD. ' : '') +
@@ -1780,6 +1808,7 @@
     $('menuCount').textContent = label;
     $('count').textContent = label;
     $('qCount').textContent = label;
+    $('lightsCount').textContent = label;
     $('pmCount').textContent = label;
   }
 
@@ -2251,11 +2280,13 @@
   function renderQueue(force) {
     const st = lastState || { playing: null, status: 'idle', queue_items: [] };
     const items = st.queue_items || [];
-    const sig = JSON.stringify([st.playing, st.status, items, st.paused]);
+    const sig = JSON.stringify([st.playing, st.status, st.idle_playing, items, st.paused]);
     if (!force && sig === qSig) return;
     qSig = sig;
-    $('qNowText').textContent = st.playing || (st.paused ? 'On hold' : 'Nothing yet');
-    $('skipBtn').disabled = st.status === 'idle';
+    $('qNowText').textContent = st.idle_playing
+      ? 'Idle lights'
+      : (st.playing || (st.paused ? 'On hold' : 'Nothing yet'));
+    $('skipBtn').disabled = st.status === 'idle' || Boolean(st.idle_playing);
     $('stopBtn').style.display = st.paused ? 'none' : '';
     $('resumeBtn').style.display = st.paused ? '' : 'none';
     $('holdHint').textContent = st.paused
@@ -2428,6 +2459,133 @@
       $('pmMsg').textContent = 'Could not contact the kiosk server';
     } finally {
       $('pmSaveBtn').disabled = false;
+    }
+  }
+
+  let lightsAvailable = [];
+  let lightsSelected = '';
+
+  function renderLightsPane() {
+    const selectedEl = $('lightsSelected');
+    const availableEl = $('lightsAvailable');
+    selectedEl.textContent = '';
+    availableEl.textContent = '';
+
+    if (!lightsSelected) {
+      const empty = document.createElement('div');
+      empty.className = 'pm-empty';
+      empty.textContent = 'None — no idle lights playlist is selected';
+      selectedEl.appendChild(empty);
+    } else {
+      const row = document.createElement('div');
+      row.className = 'pm-row';
+      const label = document.createElement('span');
+      label.textContent = lightsSelected +
+        (lightsAvailable.includes(lightsSelected) ? '' : ' (not found on FPP)');
+      const clear = document.createElement('button');
+      clear.className = 'quiet small';
+      clear.textContent = 'Clear';
+      clear.addEventListener('click', () => {
+        lightsSelected = '';
+        renderLightsPane();
+      });
+      row.appendChild(label);
+      row.appendChild(clear);
+      selectedEl.appendChild(row);
+    }
+
+    if (!lightsAvailable.length) {
+      const empty = document.createElement('div');
+      empty.className = 'pm-empty';
+      empty.textContent = 'No playlists are available on FPP';
+      availableEl.appendChild(empty);
+      return;
+    }
+    lightsAvailable.forEach((name) => {
+      const row = document.createElement('div');
+      row.className = 'pm-row';
+      const label = document.createElement('span');
+      label.textContent = name;
+      const button = document.createElement('button');
+      button.className = 'quiet small';
+      button.textContent = name === lightsSelected ? 'Selected' : 'Use';
+      button.disabled = name === lightsSelected;
+      button.addEventListener('click', () => {
+        lightsSelected = name;
+        renderLightsPane();
+      });
+      row.appendChild(label);
+      row.appendChild(button);
+      availableEl.appendChild(row);
+    });
+  }
+
+  async function showLightsPane() {
+    if (!adminSession) return;
+    resetIdle();
+    resetConfirmations();
+    openModal();
+    showPane('lightsPane', 1);
+    $('lightsMsg').textContent = 'Loading playlists from FPP...';
+    $('lightsMsg').classList.remove('success');
+    $('lightsSaveBtn').disabled = true;
+    startSessionTimer();
+    try {
+      const r = await postJSON('/api/lights/read', { token: adminSession.token });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok || !Array.isArray(r.data.available)) {
+        $('lightsMsg').textContent = r.data.message || 'Could not load playlists from FPP';
+        return;
+      }
+      lightsAvailable = r.data.available;
+      lightsSelected = r.data.idle_playlist || '';
+      if (r.data.playing) {
+        $('lightsMsg').textContent = 'Idle lights are playing now.';
+      } else if (r.data.error) {
+        $('lightsMsg').textContent = r.data.error;
+      } else if (r.data.missing) {
+        $('lightsMsg').textContent = 'The selected playlist is no longer available in FPP.';
+      } else {
+        $('lightsMsg').textContent = '';
+      }
+      $('lightsSaveBtn').disabled = false;
+      renderLightsPane();
+    } catch (e) {
+      $('lightsMsg').textContent = 'Could not contact the kiosk server';
+    }
+  }
+
+  async function saveLights() {
+    if (!adminSession) return;
+    $('lightsSaveBtn').disabled = true;
+    $('lightsMsg').textContent = 'Saving idle lights...';
+    $('lightsMsg').classList.remove('success');
+    try {
+      const r = await postJSON('/api/lights/save', {
+        token: adminSession.token,
+        idle_playlist: lightsSelected
+      });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok) {
+        $('lightsMsg').textContent = r.data.message || 'Could not save the idle lights playlist';
+        return;
+      }
+      lightsAvailable = Array.isArray(r.data.available) ? r.data.available : lightsAvailable;
+      lightsSelected = r.data.idle_playlist || '';
+      $('lightsMsg').textContent = r.data.message || 'Idle lights saved';
+      $('lightsMsg').classList.add('success');
+      renderLightsPane();
+      refresh();
+    } catch (e) {
+      $('lightsMsg').textContent = 'Could not contact the kiosk server';
+    } finally {
+      $('lightsSaveBtn').disabled = false;
     }
   }
 
@@ -2808,6 +2966,7 @@
   $('pinCancel').addEventListener('click', closeModal);
   $('menuVolBtn').addEventListener('click', () => showVolPane(fppVolume));
   $('menuQueueBtn').addEventListener('click', showQueuePane);
+  $('menuLightsBtn').addEventListener('click', showLightsPane);
   $('menuSettingsBtn').addEventListener('click', showSettingsPane);
   $('menuPowerBtn').addEventListener('click', showPowerPane);
   $('settingsSaveBtn').addEventListener('click', saveSettings);
@@ -2835,6 +2994,8 @@
   $('pinChangeBackBtn').addEventListener('click', showSettingsPane);
   $('pmSaveBtn').addEventListener('click', savePlaylistManager);
   $('pmBackBtn').addEventListener('click', () => lockNow('Playlist manager closed'));
+  $('lightsSaveBtn').addEventListener('click', saveLights);
+  $('lightsBackBtn').addEventListener('click', () => showMenu(-1));
   $('menuCloseBtn').addEventListener('click', () => lockNow('Admin menu locked'));
   $('lockBtn').addEventListener('click', showMenu);
   $('qDone').addEventListener('click', showMenu);

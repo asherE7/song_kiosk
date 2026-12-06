@@ -66,6 +66,7 @@ PLAYBACK_MODE_LABELS = {
 POLL_SECONDS = 1.5
 HERE = Path(__file__).resolve().parent
 PLAYLIST_CONFIG_PATH = HERE / "playlist_config.json"
+LIGHTS_CONFIG_PATH = HERE / "lights_config.json"
 SETTINGS_PATH = HERE / "settings.json"
 PIN_CONFIG_PATH = HERE / "admin_pin.json"
 TIME_HELPER_PATH = "/usr/local/sbin/songkiosk_time_control.py"
@@ -81,6 +82,10 @@ DEFAULT_SETTINGS = {
 settings = dict(DEFAULT_SETTINGS)
 admin_pin_hash = None
 playlist_items = [dict(song) for song in SONGS]
+lights_config = {"idle_playlist": ""}
+lights_runtime = {"error": None}
+lights_io_lock = threading.Lock()
+retired_idle_playlist = None
 TITLES = {s["playlist"]: s["title"] for s in SONGS}
 
 lock = threading.Lock()
@@ -354,6 +359,56 @@ def load_playlist_config(path=None):
 def current_playlist_items():
     with lock:
         return [dict(item) for item in playlist_items]
+
+
+def validate_lights_config(value):
+    if not isinstance(value, dict) or set(value) != {"idle_playlist"}:
+        raise ValueError("Lights configuration must contain only idle_playlist.")
+    idle_playlist = value["idle_playlist"]
+    if (not isinstance(idle_playlist, str) or len(idle_playlist) > 256 or
+            (idle_playlist and not idle_playlist.strip())):
+        raise ValueError("idle_playlist must be a playlist name.")
+    return {"idle_playlist": idle_playlist}
+
+
+def write_lights_config(value, path=None):
+    path = Path(path) if path is not None else Path(LIGHTS_CONFIG_PATH)
+    atomic_write_json(validate_lights_config(value), path)
+
+
+def apply_lights_config(value):
+    global lights_config
+    normalized = validate_lights_config(value)
+    with lock:
+        lights_config = normalized
+    return dict(normalized)
+
+
+def load_lights_config(path=None):
+    path = Path(path) if path is not None else Path(LIGHTS_CONFIG_PATH)
+    try:
+        contents = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        value = {"idle_playlist": ""}
+        write_lights_config(value, path)
+    else:
+        try:
+            value = validate_lights_config(json.loads(contents))
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValueError("Invalid lights configuration at %s: %s" % (path, exc)) from exc
+    return apply_lights_config(value)
+
+
+def save_lights_config(value, path=None):
+    normalized = validate_lights_config(value)
+    with lights_io_lock:
+        atomic_write_json(normalized, path if path is not None else LIGHTS_CONFIG_PATH)
+        return apply_lights_config(normalized)
+
+
+def current_idle_playlist():
+    with lock:
+        return lights_config["idle_playlist"]
 
 
 def parse_fpp_playlist_names(response):
@@ -865,9 +920,46 @@ def start_next_queued_playlist():
     return True, True
 
 
+def start_idle_playlist():
+    """Try to start the configured idle playlist with repeat mode once."""
+    name = current_idle_playlist()
+    if not name:
+        return False, False
+    try:
+        start_fpp_playlist(name, "repeat_playlist")
+    except Exception as exc:
+        with lock:
+            lights_runtime["error"] = (
+                "Could not start the idle playlist %s; it will retry." % name)
+        print("Idle lights start error:", exc, flush=True)
+        return True, False
+    with lock:
+        lights_runtime["error"] = None
+    print("Started idle lights:", name, flush=True)
+    return True, True
+
+
+def retire_idle_playlist(name):
+    """Stop an old idle playlist after the configuration changes."""
+    if not name:
+        return
+    global retired_idle_playlist
+    with lock:
+        retired_idle_playlist = name
+
+
+def clear_retired_idle_playlist(name):
+    global retired_idle_playlist
+    with lock:
+        if retired_idle_playlist == name:
+            retired_idle_playlist = None
+
+
 def worker():
-    """Watch FPP. When it is idle and songs are queued, start the next one."""
+    """Watch FPP. Start queued songs when idle, otherwise run the idle lights."""
     retry_after = 0.0
+    idle_retry_after = 0.0
+    idle_stop_retry_after = 0.0
     while True:
         time.sleep(POLL_SECONDS)
         try:
@@ -880,23 +972,55 @@ def worker():
                 latest.update(ok=True, status=name, playlist=playlist)
                 if vol is not None:
                     latest["volume"] = vol
+                idle_playlist = lights_config["idle_playlist"]
+                paused = flags["paused"]
+                has_queue = bool(queue)
+                retired = retired_idle_playlist
         except Exception as exc:
             with lock:
                 latest.update(ok=False, status="unreachable", playlist=None)
             print("FPP status error:", exc, flush=True)
             continue
+
+        now = time.monotonic()
         if name != "idle":
+            if playlist and playlist == retired:
+                try:
+                    stop_fpp_playlist()
+                except Exception as exc:
+                    print("Idle lights stop error:", exc, flush=True)
+                    idle_stop_retry_after = now + START_RETRY_SECONDS
+                else:
+                    clear_retired_idle_playlist(retired)
+            elif (idle_playlist and playlist == idle_playlist and has_queue and
+                  not paused and now >= idle_stop_retry_after):
+                # A guest song is waiting; free FPP so the queue can start.
+                try:
+                    stop_fpp_playlist()
+                except Exception as exc:
+                    print("Idle lights stop error:", exc, flush=True)
+                    idle_stop_retry_after = now + START_RETRY_SECONDS
+                else:
+                    idle_stop_retry_after = now + POLL_SECONDS
             continue
-        if time.monotonic() < retry_after:
+
+        if paused:
             continue
-        attempted, started = start_next_queued_playlist()
-        if attempted:
+        if has_queue:
+            if now < retry_after:
+                continue
+            attempted, started = start_next_queued_playlist()
+            if attempted:
+                retry_after = 0.0 if started else now + START_RETRY_SECONDS
             if started:
-                retry_after = 0.0
-            else:
-                retry_after = time.monotonic() + START_RETRY_SECONDS
-        if started:
-            time.sleep(3)  # give FPP time to switch from idle to playing
+                time.sleep(3)  # give FPP time to switch from idle to playing
+            continue
+        if idle_playlist and now >= idle_retry_after:
+            attempted, started = start_idle_playlist()
+            if attempted:
+                idle_retry_after = 0.0 if started else now + START_RETRY_SECONDS
+            if started:
+                time.sleep(3)  # give FPP time to switch from idle to playing
 
 
 def try_unlock(pin, scope):
@@ -1095,7 +1219,11 @@ class Handler(BaseHTTPRequestHandler):
                 st = dict(latest)
                 waiting = list(queue)
                 paused = flags["paused"]
+                idle_playlist = lights_config["idle_playlist"]
             playing = TITLES.get(st["playlist"], st["playlist"]) if st["playlist"] else None
+            idle_playing = bool(
+                idle_playlist and st["status"] != "idle" and
+                st["playlist"] == idle_playlist)
             queue_items = [{
                 "playlist": queued_playlist(item),
                 "title": TITLES.get(queued_playlist(item), queued_playlist(item)),
@@ -1106,6 +1234,8 @@ class Handler(BaseHTTPRequestHandler):
                 "fpp_ok": st["ok"],
                 "status": st["status"],
                 "playing": playing,
+                "idle_playing": idle_playing,
+                "idle_playlist": idle_playlist,
                 "queue": [item["title"] for item in queue_items],
                 "queue_items": queue_items,
                 "max": MAX_QUEUE,
@@ -1135,6 +1265,10 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_playlist_manager(data, "list")
         elif path == "/api/playlist-manager/save":
             self.handle_playlist_manager(data, "save")
+        elif path == "/api/lights/read":
+            self.handle_lights(data, "read")
+        elif path == "/api/lights/save":
+            self.handle_lights(data, "save")
         elif path == "/api/settings/read":
             self.handle_settings(data, "read")
         elif path == "/api/settings/save":
@@ -1467,6 +1601,86 @@ class Handler(BaseHTTPRequestHandler):
             "message": "Playlist buttons saved",
         })
 
+    def handle_lights(self, data, action):
+        if not token_ok(data.get("token"), "admin"):
+            self.send_json({"ok": False, "locked": True, "message": "Locked"}, 403)
+            return
+        try:
+            available = get_fpp_playlist_names()
+        except (OSError, ValueError, TimeoutError) as exc:
+            print("Lights playlist list error:", exc, flush=True)
+            self.send_json({"ok": False, "message": "Could not load playlists from FPP"}, 502)
+            return
+
+        if action == "read":
+            with lock:
+                idle_playlist = lights_config["idle_playlist"]
+                error = lights_runtime["error"]
+                st = dict(latest)
+            self.send_json({
+                "ok": True,
+                "available": available,
+                "idle_playlist": idle_playlist,
+                "playing": bool(
+                    idle_playlist and st["status"] != "idle" and
+                    st["playlist"] == idle_playlist),
+                "missing": bool(idle_playlist and idle_playlist not in available),
+                "error": error,
+            })
+            return
+
+        requested = data.get("idle_playlist")
+        if not isinstance(requested, str) or len(requested) > 256:
+            self.send_json({"ok": False, "message": "Choose a valid playlist"}, 400)
+            return
+        if requested and not requested.strip():
+            self.send_json({"ok": False, "message": "Choose a valid playlist"}, 400)
+            return
+        if requested and requested not in available:
+            self.send_json({
+                "ok": False,
+                "message": "That playlist is not available in FPP",
+            }, 400)
+            return
+
+        with lock:
+            previous = lights_config["idle_playlist"]
+            was_playing = bool(
+                previous and previous != requested and
+                latest["status"] != "idle" and latest["playlist"] == previous)
+        try:
+            save_lights_config({"idle_playlist": requested})
+        except OSError as exc:
+            print("Lights configuration save error:", exc, flush=True)
+            self.send_json({"ok": False, "message": "Could not save the idle lights playlist"}, 500)
+            return
+
+        if was_playing:
+            try:
+                stop_fpp_playlist()
+            except Exception as exc:
+                print("Idle lights stop error:", exc, flush=True)
+                retire_idle_playlist(previous)
+                with lock:
+                    lights_runtime["error"] = (
+                        "Could not stop the previous idle playlist; it will retry.")
+            else:
+                with lock:
+                    lights_runtime["error"] = None
+        else:
+            with lock:
+                lights_runtime["error"] = None
+
+        message = "Idle lights saved"
+        if requested:
+            message += " — " + requested
+        self.send_json({
+            "ok": True,
+            "available": available,
+            "idle_playlist": requested,
+            "message": message,
+        })
+
     def handle_request(self, data):
         name = data.get("playlist")
         if not isinstance(name, str) or name not in TITLES:
@@ -1493,9 +1707,12 @@ class Handler(BaseHTTPRequestHandler):
                 }, 400)
                 return
         with lock:
+            idle_playing = bool(
+                lights_config["idle_playlist"] and latest["status"] != "idle" and
+                latest["playlist"] == lights_config["idle_playlist"])
             if any(queued_playlist(item) == name for item in queue):
                 result = ({"ok": False, "message": "Already in the queue"}, 409)
-            elif latest["status"] != "idle" and latest["playlist"] == name:
+            elif latest["status"] != "idle" and latest["playlist"] == name and not idle_playing:
                 result = ({"ok": False, "message": "That song is playing now"}, 409)
             elif len(queue) >= MAX_QUEUE:
                 result = ({"ok": False, "message": "The queue is full"}, 429)
@@ -1640,6 +1857,7 @@ if __name__ == "__main__":
     try:
         load_settings()
         load_admin_pin_config()
+        load_lights_config()
     except (OSError, ValueError) as exc:
         raise SystemExit("Settings configuration error: %s" % exc)
     check_config()

@@ -80,6 +80,28 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "valid manual date"):
             kiosk.validate_time_settings(settings)
 
+    def test_loads_and_saves_lights_configuration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "lights.json")
+
+            loaded = kiosk.load_lights_config(path)
+            self.assertEqual(loaded, {"idle_playlist": ""})
+            with open(path, encoding="utf-8") as config_file:
+                self.assertEqual(json.load(config_file), {"idle_playlist": ""})
+
+            saved = kiosk.save_lights_config({"idle_playlist": "idle_show"}, path)
+            self.assertEqual(saved, {"idle_playlist": "idle_show"})
+            with open(path, encoding="utf-8") as config_file:
+                self.assertEqual(json.load(config_file), {"idle_playlist": "idle_show"})
+
+            with open(path, "w", encoding="utf-8") as config_file:
+                config_file.write('{"idle_playlist": 4}')
+            with self.assertRaisesRegex(ValueError, "Invalid lights configuration"):
+                kiosk.load_lights_config(path)
+
+        kiosk.apply_lights_config({"idle_playlist": ""})
+
+
 
 class TimeHelperTests(unittest.TestCase):
     def test_reads_shared_fpp_settings_and_detects_device_differences(self):
@@ -393,6 +415,51 @@ class QueueStartTests(unittest.TestCase):
             "/api/command/Start%20Playlist/song_1/false/true/false")
 
 
+class IdleLightsTests(unittest.TestCase):
+    def setUp(self):
+        kiosk.apply_lights_config({"idle_playlist": "idle_show"})
+        with kiosk.lock:
+            kiosk.queue.clear()
+            kiosk.flags["paused"] = False
+            kiosk.latest.update(status="idle", playlist=None, queue_error=None)
+            kiosk.lights_runtime["error"] = None
+            kiosk.retired_idle_playlist = None
+
+    def tearDown(self):
+        kiosk.apply_lights_config({"idle_playlist": ""})
+        with kiosk.lock:
+            kiosk.queue.clear()
+            kiosk.lights_runtime["error"] = None
+            kiosk.retired_idle_playlist = None
+            kiosk.latest.update(status="unknown", playlist=None, queue_error=None)
+
+    def test_start_idle_playlist_uses_repeat_mode(self):
+        with patch.object(kiosk, "fpp_request", return_value="") as request:
+            attempted, started = kiosk.start_idle_playlist()
+
+        self.assertTrue(attempted)
+        self.assertTrue(started)
+        request.assert_called_once_with("/api/playlist/idle_show/start/true")
+        self.assertIsNone(kiosk.lights_runtime["error"])
+
+    def test_start_idle_playlist_does_nothing_without_a_selection(self):
+        kiosk.apply_lights_config({"idle_playlist": ""})
+        with patch.object(kiosk, "fpp_request", return_value="") as request:
+            attempted, started = kiosk.start_idle_playlist()
+
+        self.assertFalse(attempted)
+        self.assertFalse(started)
+        request.assert_not_called()
+
+    def test_start_idle_playlist_reports_failure_for_retry(self):
+        with patch.object(kiosk, "fpp_request", side_effect=OSError("FPP unavailable")):
+            attempted, started = kiosk.start_idle_playlist()
+
+        self.assertTrue(attempted)
+        self.assertFalse(started)
+        self.assertIn("will retry", kiosk.lights_runtime["error"])
+
+
 class HttpRequestTests(unittest.TestCase):
     def setUp(self):
         self.original_settings = dict(kiosk.settings)
@@ -411,18 +478,25 @@ class HttpRequestTests(unittest.TestCase):
             kiosk, "SETTINGS_PATH",
             os.path.join(self.config_directory.name, "settings.json"))
         self.settings_path_patcher.start()
+        self.lights_path_patcher = patch.object(
+            kiosk, "LIGHTS_CONFIG_PATH",
+            os.path.join(self.config_directory.name, "lights.json"))
+        self.lights_path_patcher.start()
         self.pin_path_patcher = patch.object(
             kiosk, "PIN_CONFIG_PATH",
             os.path.join(self.config_directory.name, "admin_pin.json"))
         self.pin_path_patcher.start()
         kiosk.load_settings()
         kiosk.load_admin_pin_config()
+        kiosk.load_lights_config()
         kiosk.MAX_QUEUE = 1
         kiosk.load_playlist_config()
         with kiosk.lock:
             kiosk.queue.clear()
             kiosk.flags["paused"] = False
             kiosk.latest.update(ok=True, status="idle", playlist=None, volume=None, queue_error=None)
+            kiosk.lights_runtime["error"] = None
+            kiosk.retired_idle_playlist = None
             kiosk.fpp_power_operation.update(
                 id=None, action=None, status="idle", message="")
         self.httpd = kiosk.KioskHTTPServer(("127.0.0.1", 0), kiosk.Handler)
@@ -436,14 +510,18 @@ class HttpRequestTests(unittest.TestCase):
         self.thread.join(timeout=2)
         with kiosk.lock:
             kiosk.queue.clear()
+            kiosk.lights_runtime["error"] = None
+            kiosk.retired_idle_playlist = None
             kiosk.fpp_power_operation.update(
                 id=None, action=None, status="idle", message="")
         kiosk.apply_settings(self.original_settings)
+        kiosk.apply_lights_config({"idle_playlist": ""})
         kiosk.ADMIN_PIN = self.original_admin_pin
         kiosk.admin_pin_hash = self.original_admin_pin_hash
         kiosk.apply_playlist_items(self.original_playlist_items)
         self.config_path_patcher.stop()
         self.settings_path_patcher.stop()
+        self.lights_path_patcher.stop()
         self.pin_path_patcher.stop()
         self.config_directory.cleanup()
 
@@ -595,6 +673,81 @@ class HttpRequestTests(unittest.TestCase):
         with patch.object(kiosk, "fpp_request", return_value="not json"):
             status, body = self.post(
                 "/api/playlist-manager/list", {"token": self.manager_token()})
+
+        self.assertEqual(status, 502)
+        self.assertIn(b"Could not load playlists from FPP", body)
+
+    def test_lights_read_requires_admin_token(self):
+        status, body = self.post("/api/lights/read", {})
+        self.assertEqual(status, 403)
+        self.assertIn(b"Locked", body)
+
+    def test_lights_read_loads_available_and_selected_playlist(self):
+        with patch.object(kiosk, "fpp_request", return_value='["song_1", "idle_show"]') as request:
+            status, body = self.post(
+                "/api/lights/read", {"token": self.manager_token()})
+
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["available"], ["song_1", "idle_show"])
+        self.assertEqual(data["idle_playlist"], "")
+        self.assertFalse(data["playing"])
+        request.assert_called_once_with("/api/playlists")
+
+    def test_lights_save_persists_selection_and_allows_clearing(self):
+        token = self.manager_token()
+        with patch.object(kiosk, "fpp_request", return_value='["song_1", "idle_show"]'):
+            status, body = self.post("/api/lights/save", {
+                "token": token, "idle_playlist": "idle_show",
+            })
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["idle_playlist"], "idle_show")
+            self.assertEqual(kiosk.current_idle_playlist(), "idle_show")
+            with open(kiosk.LIGHTS_CONFIG_PATH, encoding="utf-8") as config_file:
+                self.assertEqual(json.load(config_file), {"idle_playlist": "idle_show"})
+
+            status, body = self.post("/api/lights/save", {
+                "token": token, "idle_playlist": "",
+            })
+
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["idle_playlist"], "")
+        self.assertEqual(kiosk.current_idle_playlist(), "")
+
+    def test_lights_save_rejects_unknown_playlist(self):
+        with patch.object(kiosk, "fpp_request", return_value='["song_1"]'):
+            status, body = self.post("/api/lights/save", {
+                "token": self.manager_token(), "idle_playlist": "unknown",
+            })
+
+        self.assertEqual(status, 400)
+        self.assertIn(b"not available", body)
+        self.assertEqual(kiosk.current_idle_playlist(), "")
+        with open(kiosk.LIGHTS_CONFIG_PATH, encoding="utf-8") as config_file:
+            self.assertEqual(json.load(config_file), {"idle_playlist": ""})
+
+    def test_lights_save_stops_the_previous_idle_playlist(self):
+        kiosk.apply_lights_config({"idle_playlist": "old_show"})
+        with kiosk.lock:
+            kiosk.latest.update(status="playing", playlist="old_show")
+        token = self.manager_token()
+        with patch.object(
+                kiosk, "fpp_request",
+                side_effect=lambda path: '["old_show", "new_show"]'
+                if path == "/api/playlists" else "") as request:
+            status, body = self.post("/api/lights/save", {
+                "token": token, "idle_playlist": "new_show",
+            })
+
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["idle_playlist"], "new_show")
+        self.assertIn(call("/api/command/Stop%20Now"), request.call_args_list)
+
+    def test_lights_save_reports_fpp_errors(self):
+        with patch.object(kiosk, "fpp_request", return_value="not json"):
+            status, body = self.post("/api/lights/save", {
+                "token": self.manager_token(), "idle_playlist": "idle_show",
+            })
 
         self.assertEqual(status, 502)
         self.assertIn(b"Could not load playlists from FPP", body)
