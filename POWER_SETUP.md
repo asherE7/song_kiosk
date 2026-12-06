@@ -1,4 +1,6 @@
-# Pi power-button setup
+# Kiosk-Pi power-button setup
+
+This setup applies only to the Kiosk Pi buttons. FPP Pi controls and Tuya smart-outlet setup are separate; see the [Song Kiosk setup guide](SONGKIOSK_GUIDE.md#fpp-pi-and-tuya-smart-outlet).
 
 The kiosk web server must remain unprivileged (`User=kiosk`). Reboot and shutdown use `sudo -n /usr/bin/systemctl ...`, so the Pi needs a sudoers rule that permits only those two exact commands.
 

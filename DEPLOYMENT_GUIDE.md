@@ -34,16 +34,22 @@ Add your actual FPP credentials and a private PIN (replace every example value):
 FPP_USERNAME=your_fpp_username
 FPP_PASSWORD=your_fpp_password
 ADMIN_PIN=573924
+TUYA_API_URL=https://openapi.tuyaus.com
+TUYA_ACCESS_ID=your_tuya_access_id
+TUYA_ACCESS_SECRET=your_tuya_access_secret
+TUYA_DEVICE_ID=your_smart_plug_device_id
+# Optional if the outlet reports multiple switch data points.
+TUYA_SWITCH_CODE=switch_1
 ```
 
-Use your own six-digit PIN. Avoid extra spaces around `=`. Save, then restrict access:
+Use your own six-digit PIN and the Tuya endpoint matching your cloud-project region. Tuya values are required for FPP smart-outlet controls; see [SONGKIOSK_GUIDE.md](SONGKIOSK_GUIDE.md#fpp-pi-and-tuya-smart-outlet) for Tuya cloud setup. Avoid extra spaces around `=`. Save, then restrict access:
 
 ```sh
 sudo chown root:root /etc/songkiosk.env
 sudo chmod 600 /etc/songkiosk.env
 ```
 
-Systemd reads this file before starting the unprivileged `kiosk` service. Keep it off the Windows project folder, out of source control, and do not send its contents in chat or screenshots. If FPP credentials contain characters special to systemd environment-file syntax, quote and escape them according to systemd's `EnvironmentFile` rules.
+Systemd reads this file before starting the unprivileged `kiosk` service. Keep it off the Windows project folder, out of source control, and do not send its contents in chat or screenshots. If FPP or Tuya credentials contain characters special to systemd environment-file syntax, quote and escape them according to systemd's `EnvironmentFile` rules.
 
 ## 2. Transfer the runtime files
 
@@ -121,7 +127,7 @@ The local address should be `127.0.0.1:8080`. If the service fails, inspect its 
 sudo journalctl -u songkiosk.service -n 80 --no-pager
 ```
 
-Common startup errors include missing `FPP_USERNAME`, `FPP_PASSWORD`, or `ADMIN_PIN`; a PIN with other than six ASCII digits; a known default PIN; or an incorrect `FPP_URL` in `server.py`.
+Common startup errors include missing `FPP_USERNAME`, `FPP_PASSWORD`, or `ADMIN_PIN`; a PIN with other than six ASCII digits; a known default PIN; or an incorrect `FPP_URL` in `server.py`. FPP outlet controls remain unavailable until the Tuya settings are correct and **Check Smart Outlet** succeeds.
 
 ## 4. Configure the desktop kiosk
 
@@ -143,7 +149,7 @@ On the Pi's touchscreen, verify:
 4. If FPP is temporarily unavailable, the status banner appears. If a playlist start fails, the song stays queued and the server retries after a delay.
 5. Admin unlock, volume, and queue controls work as expected. Sleep shows the animated Falcon Christmas screensaver and waking requires the admin PIN.
 6. Open Playlist Manager by tapping the Now playing panel, then Up next twice, then Now playing again, all within five seconds. Confirm a keypad digit updates its dot and Cancel closes the keypad; repeat the sequence, enter the admin PIN, then add/remove/reorder playlists and save. Confirm the home-screen buttons update and the arrangement remains after restarting the service.
-7. Reboot/shutdown controls are available only after completing the separate setup in [POWER_SETUP.md](POWER_SETUP.md). Do not test these controls unless you intend to power-cycle the Pi.
+7. Kiosk-Pi reboot/shutdown controls require the sudoers setup in [POWER_SETUP.md](POWER_SETUP.md). FPP outlet controls require Tuya setup and a successful outlet check. Do not test any power action unless you intend to perform it; outlet actions also affect the bridge router.
 
 The playlist button selection and order are stored in `playlist_config.json`; do not overwrite this file when updating the kiosk. The queue and PIN lockout/session state are in memory. A service restart clears queued songs and active admin tokens. The kiosk is intentionally not accessible from phones or other LAN computers. FPP authentication currently uses HTTP Basic Auth over HTTP, so only use it on a trusted/isolated local network.
 

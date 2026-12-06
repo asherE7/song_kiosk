@@ -170,6 +170,68 @@
   .formMsg { min-height: 24px; color: #ffb4b4; font-size: 16px; }
   .formMsg:empty { display: none; }
   .formMsg.success { color: #9fd8b2; }
+  .powerSlideTrack {
+    --slide-fill: 68px;
+    position: relative;
+    height: 76px;
+    margin: 22px 0 12px;
+    overflow: hidden;
+    border: 1px solid rgba(226, 236, 218, .24);
+    border-radius: 40px;
+    background: #0b1d12;
+    touch-action: none;
+  }
+  .powerSlideFill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--slide-fill);
+    border-radius: inherit;
+    background: linear-gradient(90deg, #8d352f, #c45c45);
+    pointer-events: none;
+    transition: width .16s ease-out;
+  }
+  .powerSlidePrompt {
+    position: absolute;
+    inset: 0 12px 0 74px;
+    display: grid;
+    place-items: center;
+    color: var(--cream-100);
+    font-size: clamp(16px, 3vw, 21px);
+    font-weight: 750;
+    text-align: center;
+    pointer-events: none;
+  }
+  .powerSlideHandle {
+    position: absolute;
+    z-index: 1;
+    top: 50%;
+    left: 0;
+    width: 68px;
+    height: 68px;
+    min-height: 68px;
+    padding: 0;
+    border: 2px solid rgba(255, 255, 255, .7);
+    border-radius: 50%;
+    background: var(--amber-400);
+    color: var(--forest-950);
+    box-shadow: 0 3px 10px rgba(0, 0, 0, .35);
+    font-size: 36px;
+    line-height: 1;
+    transform: translateY(-50%);
+    cursor: grab;
+    touch-action: none;
+    transition: left .16s ease-out;
+  }
+  .powerSlideTrack.is-dragging .powerSlideFill,
+  .powerSlideTrack.is-dragging .powerSlideHandle { transition: none; }
+  .powerSlideHandle:active { transform: translateY(-50%) scale(1.04); }
+  .powerSlideHandle:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  .powerSlideHandle:disabled { cursor: wait; }
+  @media (orientation: landscape) and (max-height: 520px) {
+    .powerSlideTrack { height: 64px; margin: 12px 0 8px; }
+    .powerSlideHandle { width: 56px; height: 56px; min-height: 56px; font-size: 30px; }
+    .powerSlidePrompt { left: 62px; font-size: clamp(14px, 2.4vw, 18px); }
+  }
   #pinChangePane input { text-align: center; letter-spacing: .3em; }
   #valueEditorPane { max-width: 620px; }
   #valueEditorValue {
@@ -218,6 +280,11 @@
   .pm-row span { min-width: 0; overflow-wrap: anywhere; }
   .pm-empty { padding: 8px; color: #718576; font-size: 16px; }
   #pmMsg { min-height: 24px; color: #a43e35; font-size: 16px; }
+  #lightsMsg { min-height: 24px; color: #a43e35; font-size: 16px; }
+  #lightsMsg.success { color: #2f7a4b; }
+  #lightsSelected .pm-row, #lightsAvailable .pm-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
   #sleepScreen {
     position: fixed;
     inset: 0;
@@ -960,6 +1027,7 @@
       <div class="menuActions">
         <button id="menuVolBtn" class="quiet">Volume</button>
         <button id="menuQueueBtn" class="quiet">Manage Queue</button>
+        <button id="menuLightsBtn" class="quiet">Manage Lights</button>
         <button id="menuSettingsBtn" class="quiet">Settings</button>
         <button id="menuPowerBtn" class="quiet">Power</button>
         <button id="menuCloseBtn" class="quiet">Close Menu</button>
@@ -986,6 +1054,9 @@
         </label>
         <label class="formField">Admin menu locks after inactivity (seconds)
           <input id="settingIdleTimeout" type="number" min="5" max="600" step="1" inputmode="none" readonly>
+        </label>
+        <label class="formField">Delay before FPP outlet turns off (seconds)
+          <input id="settingFppShutdownDelay" type="number" min="5" max="300" step="1" inputmode="none" readonly>
         </label>
       </div>
       <h3 class="settingsSubhead">System Time</h3>
@@ -1082,15 +1153,69 @@
       <div class="row2"><button id="qDone" class="quiet">Back to Menu</button></div>
     </div>
 
+    <div class="panel" id="lightsPane" style="display:none" inert aria-hidden="true">
+      <h2>Manage Lights</h2>
+      <div id="lightsMsg" role="status" aria-live="polite"></div>
+      <p class="hint">Choose a playlist to loop while no other playlist is playing.
+        Queued songs take priority, and the idle lights resume when the queue is empty.</p>
+      <div class="pmSection">
+        <h3>Idle lights playlist</h3>
+        <div id="lightsSelected" class="pmList"></div>
+      </div>
+      <div class="pmSection">
+        <h3>Available on FPP</h3>
+        <div id="lightsAvailable" class="pmList"></div>
+      </div>
+      <div class="count" id="lightsCount"></div>
+      <div class="row2">
+        <button id="lightsSaveBtn" class="quiet">Save idle lights</button>
+        <button id="lightsBackBtn" class="quiet">Back to Menu</button>
+      </div>
+    </div>
+
     <div class="panel" id="powerPane" style="display:none" inert aria-hidden="true">
       <h2>Power</h2>
-      <p class="hint">Power actions affect the whole Pi. Tap a choice twice to confirm.</p>
+      <h3 class="settingsSubhead">Kiosk Pi</h3>
+      <p class="hint">These actions affect the kiosk computer.</p>
       <div class="menuActions">
-        <button id="rebootBtn" class="quiet">Reboot</button>
-        <button id="shutdownBtn" class="quiet">Shutdown</button>
+        <button id="rebootBtn" class="quiet">Reboot Kiosk Pi</button>
+        <button id="shutdownBtn" class="quiet">Shut Down Kiosk Pi</button>
         <button id="sleepBtn" class="quiet">Sleep Screen</button>
-        <button id="powerBackBtn" class="quiet">Back to Menu</button>
       </div>
+      <h3 class="settingsSubhead">FPP Pi and Smart Outlet</h3>
+      <p class="hint">FPP shutdown is sent first. The outlet turns off after the configured delay and also powers the bridge router.</p>
+      <div id="fppPowerMsg" class="formMsg" role="status" aria-live="polite">Checking Tuya outlet...</div>
+      <div class="menuActions">
+        <button id="fppOutletCheckBtn" class="quiet">Check Smart Outlet</button>
+        <button id="fppRebootChoiceBtn" class="quiet">Reboot FPP</button>
+        <button id="fppShutdownBtn" class="quiet" disabled>Shut Down FPP</button>
+        <button id="fppOutletOnBtn" class="quiet" disabled>Turn FPP Outlet On</button>
+      </div>
+      <div class="row2"><button id="powerBackBtn" class="quiet">Back to Menu</button></div>
+    </div>
+
+    <div class="panel" id="fppRebootPane" style="display:none" inert aria-hidden="true">
+      <h2>Reboot FPP</h2>
+      <p class="hint">Choose how to restart FPP. The power-cycle option gracefully shuts it down, waits the configured delay, then switches the outlet off and back on.</p>
+      <div class="menuActions">
+        <button id="fppSoftwareRebootBtn" class="quiet">Software Reboot</button>
+        <button id="fppPowerCycleRebootBtn" class="quiet" disabled>Graceful Shutdown + Outlet Cycle</button>
+        <button id="fppRebootBackBtn" class="quiet">Back to Power</button>
+      </div>
+    </div>
+
+    <div class="panel" id="powerConfirmPane" style="display:none" inert aria-hidden="true">
+      <h2 id="powerConfirmTitle">Confirm power action</h2>
+      <p class="hint" id="powerConfirmMessage"></p>
+      <div id="powerSlideTrack" class="powerSlideTrack">
+        <div class="powerSlideFill" aria-hidden="true"></div>
+        <span id="powerSlidePrompt" class="powerSlidePrompt">Slide to confirm</span>
+        <button id="powerSlideHandle" class="powerSlideHandle" type="button" role="slider"
+          aria-label="Slide to confirm power action" aria-valuemin="0" aria-valuemax="100"
+          aria-valuenow="0" aria-valuetext="0 percent" aria-describedby="powerSlideHint">&rsaquo;</button>
+      </div>
+      <p id="powerSlideHint" class="hint">Drag the handle all the way to the end. Use the arrow keys, then Enter, if using a keyboard.</p>
+      <div class="row2"><button id="powerSlideCancel" class="quiet" type="button">Cancel</button></div>
     </div>
 
     <div class="panel" id="playlistPane" style="display:none" inert aria-hidden="true">
@@ -1138,7 +1263,7 @@
   const visibilityIds = new WeakMap();
   const songAnimationIds = new WeakMap();
   const paneIds = ['pinPane', 'menuPane', 'settingsPane', 'pinChangePane', 'valueEditorPane',
-    'volPane', 'queuePane', 'powerPane', 'playlistPane'];
+    'volPane', 'queuePane', 'lightsPane', 'powerPane', 'fppRebootPane', 'powerConfirmPane', 'playlistPane'];
   const transitionDuration = 280;
   let toastTimer = null;
   let toastHideTimer = null;
@@ -1149,6 +1274,14 @@
   let selectedSong = null;
   let selectedSongButton = null;
   let playbackRequestPending = false;
+  let fppOutletReady = false;
+  let fppOutletCheckPending = false;
+  let fppPowerPollTimer = null;
+  let fppShutdownDelaySeconds = 30;
+  let powerSlideContext = null;
+  let powerSlideBusy = false;
+  let powerSlidePosition = 0;
+  let powerSlidePointer = null;
 
   function nextFrame(callback) {
     let completed = false;
@@ -1444,7 +1577,9 @@
       } else {
         banner.style.display = 'none';
       }
-      $('nowText').textContent = st.playing || (st.paused ? 'On hold' : 'Nothing yet');
+      $('nowText').textContent = st.idle_playing
+        ? 'Idle lights'
+        : (st.playing || (st.paused ? 'On hold' : 'Nothing yet'));
       const queuedSongs = st.queue || [];
       const queueItems = st.queue_items || [];
       $('queueText').textContent = (st.paused ? 'ON HOLD. ' : '') +
@@ -1673,6 +1808,7 @@
     $('menuCount').textContent = label;
     $('count').textContent = label;
     $('qCount').textContent = label;
+    $('lightsCount').textContent = label;
     $('pmCount').textContent = label;
   }
 
@@ -1888,6 +2024,8 @@
     $('settingVolumeMax').value = value.volume_max;
     $('settingVolumeStep').value = value.volume_step;
     $('settingIdleTimeout').value = value.idle_timeout_seconds;
+    $('settingFppShutdownDelay').value = value.fpp_shutdown_delay_seconds;
+    fppShutdownDelaySeconds = value.fpp_shutdown_delay_seconds;
   }
 
   function fillTimeForm(value) {
@@ -1939,6 +2077,7 @@
         return;
       }
       settingsCache = r.data.settings;
+      fppShutdownDelaySeconds = settingsCache.fpp_shutdown_delay_seconds;
       fillSettingsForm(settingsCache);
       $('settingsMsg').textContent = '';
       $('settingsSaveBtn').disabled = false;
@@ -1979,7 +2118,9 @@
         volume_min: settingInteger('settingVolumeMin', 'Minimum volume'),
         volume_max: settingInteger('settingVolumeMax', 'Maximum volume'),
         volume_step: settingInteger('settingVolumeStep', 'Volume step'),
-        idle_timeout_seconds: settingInteger('settingIdleTimeout', 'PIN prompt timeout')
+        idle_timeout_seconds: settingInteger('settingIdleTimeout', 'PIN prompt timeout'),
+        fpp_shutdown_delay_seconds: settingInteger(
+          'settingFppShutdownDelay', 'FPP outlet shutdown delay')
       });
     } catch (e) {
       $('settingsMsg').textContent = e.message;
@@ -2102,6 +2243,8 @@
   function lockNow(msg) {
     const token = adminSession ? adminSession.token : null;
     adminSession = null;
+    powerSlideContext = null;
+    resetPowerSlide();
     $('currentPinInput').value = '';
     $('newPinInput').value = '';
     $('confirmPinInput').value = '';
@@ -2137,11 +2280,13 @@
   function renderQueue(force) {
     const st = lastState || { playing: null, status: 'idle', queue_items: [] };
     const items = st.queue_items || [];
-    const sig = JSON.stringify([st.playing, st.status, items, st.paused]);
+    const sig = JSON.stringify([st.playing, st.status, st.idle_playing, items, st.paused]);
     if (!force && sig === qSig) return;
     qSig = sig;
-    $('qNowText').textContent = st.playing || (st.paused ? 'On hold' : 'Nothing yet');
-    $('skipBtn').disabled = st.status === 'idle';
+    $('qNowText').textContent = st.idle_playing
+      ? 'Idle lights'
+      : (st.playing || (st.paused ? 'On hold' : 'Nothing yet'));
+    $('skipBtn').disabled = st.status === 'idle' || Boolean(st.idle_playing);
     $('stopBtn').style.display = st.paused ? 'none' : '';
     $('resumeBtn').style.display = st.paused ? '' : 'none';
     $('holdHint').textContent = st.paused
@@ -2189,6 +2334,7 @@
   function showPowerPane() {
     if (!adminSession) return;
     showPane('powerPane', 1);
+    checkFppOutlet();
   }
 
   let managerSelected = [];
@@ -2316,6 +2462,257 @@
     }
   }
 
+  let lightsAvailable = [];
+  let lightsSelected = '';
+
+  function renderLightsPane() {
+    const selectedEl = $('lightsSelected');
+    const availableEl = $('lightsAvailable');
+    selectedEl.textContent = '';
+    availableEl.textContent = '';
+
+    if (!lightsSelected) {
+      const empty = document.createElement('div');
+      empty.className = 'pm-empty';
+      empty.textContent = 'None — no idle lights playlist is selected';
+      selectedEl.appendChild(empty);
+    } else {
+      const row = document.createElement('div');
+      row.className = 'pm-row';
+      const label = document.createElement('span');
+      label.textContent = lightsSelected +
+        (lightsAvailable.includes(lightsSelected) ? '' : ' (not found on FPP)');
+      const clear = document.createElement('button');
+      clear.className = 'quiet small';
+      clear.textContent = 'Clear';
+      clear.addEventListener('click', () => {
+        lightsSelected = '';
+        renderLightsPane();
+      });
+      row.appendChild(label);
+      row.appendChild(clear);
+      selectedEl.appendChild(row);
+    }
+
+    if (!lightsAvailable.length) {
+      const empty = document.createElement('div');
+      empty.className = 'pm-empty';
+      empty.textContent = 'No playlists are available on FPP';
+      availableEl.appendChild(empty);
+      return;
+    }
+    lightsAvailable.forEach((name) => {
+      const row = document.createElement('div');
+      row.className = 'pm-row';
+      const label = document.createElement('span');
+      label.textContent = name;
+      const button = document.createElement('button');
+      button.className = 'quiet small';
+      button.textContent = name === lightsSelected ? 'Selected' : 'Use';
+      button.disabled = name === lightsSelected;
+      button.addEventListener('click', () => {
+        lightsSelected = name;
+        renderLightsPane();
+      });
+      row.appendChild(label);
+      row.appendChild(button);
+      availableEl.appendChild(row);
+    });
+  }
+
+  async function showLightsPane() {
+    if (!adminSession) return;
+    resetIdle();
+    resetConfirmations();
+    openModal();
+    showPane('lightsPane', 1);
+    $('lightsMsg').textContent = 'Loading playlists from FPP...';
+    $('lightsMsg').classList.remove('success');
+    $('lightsSaveBtn').disabled = true;
+    startSessionTimer();
+    try {
+      const r = await postJSON('/api/lights/read', { token: adminSession.token });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok || !Array.isArray(r.data.available)) {
+        $('lightsMsg').textContent = r.data.message || 'Could not load playlists from FPP';
+        return;
+      }
+      lightsAvailable = r.data.available;
+      lightsSelected = r.data.idle_playlist || '';
+      if (r.data.playing) {
+        $('lightsMsg').textContent = 'Idle lights are playing now.';
+      } else if (r.data.error) {
+        $('lightsMsg').textContent = r.data.error;
+      } else if (r.data.missing) {
+        $('lightsMsg').textContent = 'The selected playlist is no longer available in FPP.';
+      } else {
+        $('lightsMsg').textContent = '';
+      }
+      $('lightsSaveBtn').disabled = false;
+      renderLightsPane();
+    } catch (e) {
+      $('lightsMsg').textContent = 'Could not contact the kiosk server';
+    }
+  }
+
+  async function saveLights() {
+    if (!adminSession) return;
+    $('lightsSaveBtn').disabled = true;
+    $('lightsMsg').textContent = 'Saving idle lights...';
+    $('lightsMsg').classList.remove('success');
+    try {
+      const r = await postJSON('/api/lights/save', {
+        token: adminSession.token,
+        idle_playlist: lightsSelected
+      });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok) {
+        $('lightsMsg').textContent = r.data.message || 'Could not save the idle lights playlist';
+        return;
+      }
+      lightsAvailable = Array.isArray(r.data.available) ? r.data.available : lightsAvailable;
+      lightsSelected = r.data.idle_playlist || '';
+      $('lightsMsg').textContent = r.data.message || 'Idle lights saved';
+      $('lightsMsg').classList.add('success');
+      renderLightsPane();
+      refresh();
+    } catch (e) {
+      $('lightsMsg').textContent = 'Could not contact the kiosk server';
+    } finally {
+      $('lightsSaveBtn').disabled = false;
+    }
+  }
+
+  function powerSlideMaxPosition() {
+    return Math.max(0, $('powerSlideTrack').clientWidth - $('powerSlideHandle').offsetWidth);
+  }
+
+  function setPowerSlidePosition(position) {
+    const track = $('powerSlideTrack');
+    const handle = $('powerSlideHandle');
+    const maxPosition = powerSlideMaxPosition();
+    powerSlidePosition = Math.max(0, Math.min(maxPosition, position));
+    const value = maxPosition ? Math.round(powerSlidePosition / maxPosition * 100) : 0;
+    handle.style.left = powerSlidePosition + 'px';
+    handle.setAttribute('aria-valuenow', String(value));
+    handle.setAttribute('aria-valuetext', value + ' percent');
+    track.style.setProperty(
+      '--slide-fill',
+      Math.min(track.clientWidth, powerSlidePosition + handle.offsetWidth) + 'px');
+  }
+
+  function resetPowerSlide() {
+    powerSlidePointer = null;
+    $('powerSlideTrack').classList.remove('is-dragging');
+    setPowerSlidePosition(0);
+  }
+
+  function showSlideConfirmation(title, message, prompt, action) {
+    if (!adminSession || powerSlideBusy) return;
+    const handle = $('powerSlideHandle');
+    powerSlideContext = { returnPane: activePane || 'powerPane', action: action };
+    $('powerConfirmTitle').textContent = title;
+    $('powerConfirmMessage').textContent = message;
+    $('powerSlidePrompt').textContent = prompt;
+    handle.setAttribute('aria-label', prompt);
+    showPane('powerConfirmPane', 1);
+    resetPowerSlide();
+  }
+
+  async function completePowerConfirmation() {
+    if (!powerSlideContext || powerSlideBusy) return;
+    const context = powerSlideContext;
+    powerSlideContext = null;
+    powerSlideBusy = true;
+    $('powerSlideHandle').disabled = true;
+    resetPowerSlide();
+    showPane(context.returnPane, -1);
+    try {
+      await context.action();
+    } catch (e) {
+      showToast('Could not perform power action', 'error');
+    } finally {
+      powerSlideBusy = false;
+      $('powerSlideHandle').disabled = false;
+      resetPowerSlide();
+    }
+  }
+
+  function cancelPowerConfirmation() {
+    if (!powerSlideContext || powerSlideBusy) return;
+    const returnPane = powerSlideContext.returnPane;
+    powerSlideContext = null;
+    resetPowerSlide();
+    showPane(returnPane, -1);
+  }
+
+  function handlePowerSlidePointerDown(event) {
+    if (!powerSlideContext || powerSlideBusy || event.button !== 0) return;
+    event.preventDefault();
+    powerSlidePointer = {
+      id: event.pointerId,
+      startX: event.clientX,
+      startPosition: powerSlidePosition,
+    };
+    $('powerSlideTrack').classList.add('is-dragging');
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function handlePowerSlidePointerMove(event) {
+    if (!powerSlidePointer || event.pointerId !== powerSlidePointer.id) return;
+    setPowerSlidePosition(
+      powerSlidePointer.startPosition + event.clientX - powerSlidePointer.startX);
+  }
+
+  function handlePowerSlidePointerEnd(event) {
+    if (!powerSlidePointer || event.pointerId !== powerSlidePointer.id) return;
+    const completed = event.type === 'pointerup' &&
+      powerSlidePosition >= powerSlideMaxPosition() * 0.95;
+    powerSlidePointer = null;
+    $('powerSlideTrack').classList.remove('is-dragging');
+    if (completed) {
+      setPowerSlidePosition(powerSlideMaxPosition());
+      completePowerConfirmation();
+    } else {
+      resetPowerSlide();
+    }
+  }
+
+  function handlePowerSlideKeydown(event) {
+    if (!powerSlideContext || powerSlideBusy) return;
+    const step = powerSlideMaxPosition() / 10;
+    if (['ArrowRight', 'ArrowUp'].includes(event.key)) {
+      event.preventDefault();
+      setPowerSlidePosition(powerSlidePosition + step);
+    } else if (['ArrowLeft', 'ArrowDown', 'Home'].includes(event.key)) {
+      event.preventDefault();
+      setPowerSlidePosition(event.key === 'Home' ? 0 : powerSlidePosition - step);
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (powerSlidePosition >= powerSlideMaxPosition() * 0.95) {
+        completePowerConfirmation();
+      }
+    }
+  }
+
+  function requestKioskPowerAction(action) {
+    if (!adminSession) return;
+    const reboot = action === 'reboot';
+    showSlideConfirmation(
+      reboot ? 'Reboot Kiosk Pi?' : 'Shut Down Kiosk Pi?',
+      reboot
+        ? 'The kiosk computer will restart. The screen will be unavailable while it reboots.'
+        : 'The kiosk computer will shut down. You may need physical access to turn it on again.',
+      reboot ? 'Slide to reboot' : 'Slide to shut down',
+      () => sendPowerAction(action));
+  }
+
   async function sendPowerAction(action) {
     if (!adminSession) return;
     try {
@@ -2332,11 +2729,147 @@
     }
   }
 
+  function setFppOutletReady(ready) {
+    fppOutletReady = ready;
+    $('fppShutdownBtn').disabled = !ready;
+    $('fppOutletOnBtn').disabled = !ready;
+    $('fppPowerCycleRebootBtn').disabled = !ready;
+  }
+
+  function showFppRebootPane() {
+    if (!adminSession) return;
+    showPane('fppRebootPane', 1);
+    if (!fppOutletReady) checkFppOutlet();
+  }
+
+  async function checkFppOutlet() {
+    if (!adminSession || fppOutletCheckPending) return;
+    fppOutletCheckPending = true;
+    $('fppOutletCheckBtn').disabled = true;
+    setFppOutletReady(false);
+    $('fppPowerMsg').textContent = 'Checking Tuya cloud and smart outlet...';
+    try {
+      const r = await postJSON('/api/fpp-power/check', { token: adminSession.token });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (Number.isInteger(r.data.shutdown_delay_seconds)) {
+        fppShutdownDelaySeconds = r.data.shutdown_delay_seconds;
+      }
+      if (!r.data.ok || !r.data.outlet) {
+        $('fppPowerMsg').textContent = r.data.message || 'Smart outlet is not reachable';
+        return;
+      }
+      setFppOutletReady(true);
+      const state = r.data.outlet.is_on === null
+        ? 'state unknown' : (r.data.outlet.is_on ? 'on' : 'off');
+      $('fppPowerMsg').textContent =
+        'Smart outlet is reachable and ' + state + ' (' +
+        r.data.outlet.switch_code + ').';
+    } catch (e) {
+      $('fppPowerMsg').textContent = 'Could not contact the kiosk server';
+    } finally {
+      fppOutletCheckPending = false;
+      $('fppOutletCheckBtn').disabled = false;
+    }
+  }
+
+  async function pollFppPowerStatus() {
+    if (!adminSession) return;
+    try {
+      const r = await postJSON('/api/fpp-power/status', { token: adminSession.token });
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok || !r.data.operation) return;
+      if (Number.isInteger(r.data.shutdown_delay_seconds)) {
+        fppShutdownDelaySeconds = r.data.shutdown_delay_seconds;
+      }
+      const operation = r.data.operation;
+      $('fppPowerMsg').textContent = operation.message || 'FPP power action in progress';
+      if (['checking', 'waiting', 'waiting_to_power_on'].includes(operation.status)) {
+        fppPowerPollTimer = setTimeout(pollFppPowerStatus, 1000);
+      }
+    } catch (e) {
+      $('fppPowerMsg').textContent = 'Could not read FPP power action status';
+    }
+  }
+
+  async function sendFppPowerAction(action, mode) {
+    if (!adminSession) return;
+    if ((action === 'shutdown' || action === 'on' || mode === 'power_cycle') &&
+        !fppOutletReady) {
+      $('fppPowerMsg').textContent = 'Check that the smart outlet is reachable first';
+      return;
+    }
+    let title, message, prompt;
+    if (action === 'shutdown') {
+      title = 'Shut Down FPP?';
+      message = 'FPP will shut down, then its outlet will turn off after ' +
+        fppShutdownDelaySeconds +
+        ' seconds. The bridge router will also lose power.';
+      prompt = 'Slide to shut down';
+    } else if (action === 'on') {
+      title = 'Turn On FPP Outlet?';
+      message = 'This powers on FPP and the bridge router.';
+      prompt = 'Slide to power on';
+    } else if (mode === 'power_cycle') {
+      title = 'Power-Cycle FPP?';
+      message = 'FPP will shut down gracefully, wait ' +
+        fppShutdownDelaySeconds +
+        ' seconds, then the outlet and bridge router will power-cycle.';
+      prompt = 'Slide to power-cycle';
+    } else {
+      title = 'Reboot FPP?';
+      message = 'FPP will restart. The smart outlet and bridge router will stay on.';
+      prompt = 'Slide to reboot';
+    }
+    showSlideConfirmation(title, message, prompt, () =>
+      performFppPowerAction(action, mode));
+  }
+
+  async function performFppPowerAction(action, mode) {
+    if (!adminSession) return;
+    if (action === 'reboot') showPane('powerPane', -1);
+    $('fppPowerMsg').textContent = 'Sending FPP power request...';
+    try {
+      const body = { token: adminSession.token };
+      if (mode) body.mode = mode;
+      const r = await postJSON('/api/fpp-power/' + action, body);
+      if (r.status === 403 && r.data.locked) {
+        lockNow('Admin menu locked again');
+        return;
+      }
+      if (!r.data.ok) {
+        $('fppPowerMsg').textContent = r.data.message || 'Could not perform FPP power action';
+        return;
+      }
+      $('fppPowerMsg').textContent = r.data.message || 'FPP power action accepted';
+      if (r.status === 202) {
+        clearTimeout(fppPowerPollTimer);
+        fppPowerPollTimer = setTimeout(pollFppPowerStatus, 1000);
+      }
+    } catch (e) {
+      $('fppPowerMsg').textContent = 'Could not contact the kiosk server';
+    }
+  }
+
   function enterSleep() {
     wakePending = true;
     $('kioskScreen').inert = true;
     lockNow(null);
     transitionVisibility($('sleepScreen'), true, 'block');
+  }
+
+  function requestSleepScreen() {
+    if (!adminSession) return;
+    showSlideConfirmation(
+      'Sleep Kiosk Screen?',
+      'The kiosk screen will be hidden until someone taps the screen and enters the admin PIN.',
+      'Slide to sleep',
+      enterSleep);
   }
 
   function startKiosk() {
@@ -2433,6 +2966,7 @@
   $('pinCancel').addEventListener('click', closeModal);
   $('menuVolBtn').addEventListener('click', () => showVolPane(fppVolume));
   $('menuQueueBtn').addEventListener('click', showQueuePane);
+  $('menuLightsBtn').addEventListener('click', showLightsPane);
   $('menuSettingsBtn').addEventListener('click', showSettingsPane);
   $('menuPowerBtn').addEventListener('click', showPowerPane);
   $('settingsSaveBtn').addEventListener('click', saveSettings);
@@ -2443,6 +2977,7 @@
     ['settingVolumeMax', 'number', 3],
     ['settingVolumeStep', 'number', 3],
     ['settingIdleTimeout', 'number', 3],
+    ['settingFppShutdownDelay', 'number', 3],
     ['settingTimezone', 'text', 128],
     ['settingNtpServer', 'text', 253],
     ['kioskTimeInput', 'datetime', 16],
@@ -2459,10 +2994,30 @@
   $('pinChangeBackBtn').addEventListener('click', showSettingsPane);
   $('pmSaveBtn').addEventListener('click', savePlaylistManager);
   $('pmBackBtn').addEventListener('click', () => lockNow('Playlist manager closed'));
+  $('lightsSaveBtn').addEventListener('click', saveLights);
+  $('lightsBackBtn').addEventListener('click', () => showMenu(-1));
   $('menuCloseBtn').addEventListener('click', () => lockNow('Admin menu locked'));
   $('lockBtn').addEventListener('click', showMenu);
   $('qDone').addEventListener('click', showMenu);
   $('powerBackBtn').addEventListener('click', showMenu);
+  $('fppOutletCheckBtn').addEventListener('click', checkFppOutlet);
+  $('fppRebootChoiceBtn').addEventListener('click', showFppRebootPane);
+  $('fppShutdownBtn').addEventListener('click', () => sendFppPowerAction('shutdown'));
+  $('fppOutletOnBtn').addEventListener('click', () => sendFppPowerAction('on'));
+  $('fppSoftwareRebootBtn').addEventListener('click', () =>
+    sendFppPowerAction('reboot', 'software'));
+  $('fppPowerCycleRebootBtn').addEventListener('click', () =>
+    sendFppPowerAction('reboot', 'power_cycle'));
+  $('fppRebootBackBtn').addEventListener('click', () => showPane('powerPane', -1));
+  $('powerSlideCancel').addEventListener('click', cancelPowerConfirmation);
+  $('powerSlideHandle').addEventListener('pointerdown', handlePowerSlidePointerDown);
+  $('powerSlideHandle').addEventListener('pointermove', handlePowerSlidePointerMove);
+  $('powerSlideHandle').addEventListener('pointerup', handlePowerSlidePointerEnd);
+  $('powerSlideHandle').addEventListener('pointercancel', handlePowerSlidePointerEnd);
+  $('powerSlideHandle').addEventListener('keydown', handlePowerSlideKeydown);
+  window.addEventListener('resize', () => {
+    if (activePane === 'powerConfirmPane' && !powerSlidePointer) resetPowerSlide();
+  });
   $('volDown').addEventListener('click', () => setVol(curVol - adminSession.step));
   $('volUp').addEventListener('click', () => setVol(curVol + adminSession.step));
   $('slider').addEventListener('input', (e) => setVol(parseInt(e.target.value, 10), false));
@@ -2499,9 +3054,9 @@
   confirmable($('stopBtn'), 'Stop and hold queue', 'Tap again to stop', () => queueAction('/api/stop'));
   $('resumeBtn').addEventListener('click', () => queueAction('/api/resume'));
   confirmable($('clearBtn'), 'Clear queue', 'Tap again to clear all', () => queueAction('/api/queue/clear'));
-  confirmable($('rebootBtn'), 'Reboot', 'Tap again to reboot', () => sendPowerAction('reboot'));
-  confirmable($('shutdownBtn'), 'Shutdown', 'Tap again to shut down', () => sendPowerAction('shutdown'));
-  confirmable($('sleepBtn'), 'Sleep Screen', 'Tap again to sleep', enterSleep);
+  $('rebootBtn').addEventListener('click', () => requestKioskPowerAction('reboot'));
+  $('shutdownBtn').addEventListener('click', () => requestKioskPowerAction('shutdown'));
+  $('sleepBtn').addEventListener('click', requestSleepScreen);
 
   focusPaneControl($('pinPane'));
 
