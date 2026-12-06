@@ -4,17 +4,31 @@ This guide deploys the current local-only kiosk implementation to Raspberry Pi O
 
 For screenshots and WinSCP connection details, see [WINSCP_GUIDE.md](WINSCP_GUIDE.md). For desktop wallpaper and labwc autostart details, see [STARTUP_SPLASH.md](STARTUP_SPLASH.md). For the narrowly scoped sudo permission for reboot/shutdown controls, see [POWER_SETUP.md](POWER_SETUP.md).
 
+## Quick install with setup.sh
+
+On a fresh Raspberry Pi OS Trixie Desktop installation, copy or clone this project onto the Pi and run the menu-driven installer:
+
+```sh
+cd "/path/to/Song Kiosk"
+chmod +x setup.sh
+sudo ./setup.sh
+```
+
+Choose **Install / Update** for a first-time install or update. The script handles packages, the service, credentials, power/clock permissions, desktop autologin, the Chromium launcher, and the wallpaper, while preserving `/etc/songkiosk.env` and the saved kiosk JSON files on re-runs. It also copies `setup.sh` into the install directory, so later you can run `sudo ~/songkiosk/setup.sh` without the original download. The same script provides **Setup / Reconfigure** and **Uninstall** options, and accepts `install`, `setup credentials`, `setup repair`, `setup desktop`, and `uninstall` as direct commands. Run `./setup.sh --help` for all directions.
+
+The manual steps below remain available for troubleshooting or a hand-built deployment.
+
 ## Before you begin
 
 You need:
 
 - Raspberry Pi OS Trixie Desktop (or a compatible Pi desktop with Chromium and labwc).
-- A Pi account named `kiosk`, with the project installed at `/home/kiosk/songkiosk` as expected by the service unit.
+- A Pi account with a desktop session. The manual steps use an account named `kiosk`; `setup.sh` installs for the desktop account that runs it and adds a systemd drop-in, so a separate `kiosk` account is optional.
 - SSH/SFTP enabled on the Pi and a Windows transfer tool such as WinSCP.
 - The FPP controller's LAN address and FPP login.
 - A private six-digit kiosk PIN that is not `100713`, `123456`, or `000000`.
 
-In `server.py`, verify that `FPP_URL` points to your FPP controller. Do not put the FPP username/password or the admin PIN into source code. Run the project tests on the development machine before deployment:
+Set `FPP_URL` in `/etc/songkiosk.env` (see below). Do not put the FPP username/password or the admin PIN into source code. Run the project tests on the development machine before deployment:
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -31,6 +45,7 @@ sudo nano /etc/songkiosk.env
 Add your actual FPP credentials and a private PIN (replace every example value):
 
 ```ini
+FPP_URL=http://192.168.50.141
 FPP_USERNAME=your_fpp_username
 FPP_PASSWORD=your_fpp_password
 ADMIN_PIN=573924
@@ -127,7 +142,7 @@ The local address should be `127.0.0.1:8080`. If the service fails, inspect its 
 sudo journalctl -u songkiosk.service -n 80 --no-pager
 ```
 
-Common startup errors include missing `FPP_USERNAME`, `FPP_PASSWORD`, or `ADMIN_PIN`; a PIN with other than six ASCII digits; a known default PIN; or an incorrect `FPP_URL` in `server.py`. FPP outlet controls remain unavailable until the Tuya settings are correct and **Check Smart Outlet** succeeds.
+Common startup errors include missing `FPP_USERNAME`, `FPP_PASSWORD`, or `ADMIN_PIN`; a PIN with other than six ASCII digits; a known default PIN; or an incorrect `FPP_URL` in `/etc/songkiosk.env`. FPP outlet controls remain unavailable until the Tuya settings are correct and **Check Smart Outlet** succeeds.
 
 ## 4. Configure the desktop kiosk
 

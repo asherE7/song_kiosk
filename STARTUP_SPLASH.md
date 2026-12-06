@@ -24,6 +24,7 @@ sudo nano /etc/songkiosk.env
 Add the FPP login and a private six-digit admin PIN. Do not use `100713`, `123456`, or `000000`, and do not commit this file to the project:
 
 ```ini
+FPP_URL=http://192.168.50.141
 FPP_USERNAME=your_fpp_username
 FPP_PASSWORD=your_fpp_password
 ADMIN_PIN=choose_a_private_six_digit_pin

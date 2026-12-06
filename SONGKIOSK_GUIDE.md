@@ -2,7 +2,7 @@
 
 This guide deploys the current local-only kiosk implementation to Raspberry Pi OS. The web server binds to `127.0.0.1:8080`; it is designed for Chromium running on the Pi and is not reachable from other LAN devices. FPP remains reachable over your LAN, so keep that network trusted.
 
-It combines the former `DEPLOYMENT_GUIDE.md`, `WINSCP_GUIDE.md`, `STARTUP_SPLASH.md`, and `POWER_SETUP.md` into a single walkthrough, in setup order.
+It combines the former `DEPLOYMENT_GUIDE.md`, `WINSCP_GUIDE.md`, `STARTUP_SPLASH.md`, and `POWER_SETUP.md` into a single walkthrough, in setup order. On a fresh Pi, the fastest path is [Quick install with setup.sh](#quick-install-with-setupsh); the manual walkthrough follows.
 
 ## Contents
 
@@ -16,17 +16,31 @@ It combines the former `DEPLOYMENT_GUIDE.md`, `WINSCP_GUIDE.md`, `STARTUP_SPLASH
 8. [Smoke-test the kiosk](#7-smoke-test-the-kiosk)
 9. [Updating an existing installation](#updating-an-existing-installation)
 
+## Quick install with setup.sh
+
+On a fresh Raspberry Pi OS Trixie Desktop installation, copy or clone this project onto the Pi and run the menu-driven installer. It installs packages, the service, credentials, power/clock permissions, desktop autologin, the Chromium kiosk launcher, and the wallpaper:
+
+```sh
+cd "/path/to/Song Kiosk"
+chmod +x setup.sh
+sudo ./setup.sh
+```
+
+Choose **Install / Update**. Re-running the same option updates the runtime files and preserves `/etc/songkiosk.env`, `playlist_config.json`, `lights_config.json`, `settings.json`, and `admin_pin.json`. The installer copies `setup.sh` into the install directory, so you can re-run `sudo ~/songkiosk/setup.sh` later without keeping the original download. Use **Setup / Reconfigure** to change credentials, repair an installation, or reapply desktop settings, and **Uninstall** to remove everything kiosk-specific. For automation, `setup.sh` also accepts `install`, `setup credentials`, `setup repair`, `setup desktop`, and `uninstall` as direct commands. Run `./setup.sh --help` for the full directions.
+
+The manual steps below describe the same deployment if you prefer to do it by hand or need to troubleshoot.
+
 ## Before you begin
 
 You need:
 
 - Raspberry Pi OS Trixie Desktop (or a compatible Pi desktop with Chromium and labwc).
-- A Pi account named `kiosk`, with the project installed at `/home/kiosk/songkiosk` as expected by the service unit.
+- A Pi account with a desktop session. The manual steps use an account named `kiosk`; `setup.sh` installs for the desktop account that runs it and adds a systemd drop-in, so a separate `kiosk` account is optional.
 - SSH/SFTP enabled on the Pi and a Windows transfer tool such as WinSCP.
 - The FPP controller's LAN address and FPP login.
 - A private six-digit kiosk PIN that is not `100713`, `123456`, or `000000`.
 
-In `server.py`, verify that `FPP_URL` points to your FPP controller. Do not put the FPP username/password or the admin PIN into source code. Run the project tests on the development machine before deployment:
+Set `FPP_URL` in `/etc/songkiosk.env` (see below). Do not put the FPP username/password or the admin PIN into source code. Run the project tests on the development machine before deployment:
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -45,6 +59,7 @@ sudo nano /etc/songkiosk.env
 Add your actual FPP credentials and a private PIN (replace every example value):
 
 ```ini
+FPP_URL=http://192.168.50.141
 FPP_USERNAME=your_fpp_username
 FPP_PASSWORD=your_fpp_password
 ADMIN_PIN=573924
@@ -219,7 +234,7 @@ The local address should be `127.0.0.1:8080`. If the service fails, inspect its 
 sudo journalctl -u songkiosk.service -n 80 --no-pager
 ```
 
-Common startup errors include missing `FPP_USERNAME`, `FPP_PASSWORD`, or `ADMIN_PIN`; a PIN with other than six ASCII digits; a known default PIN; or an incorrect `FPP_URL` in `server.py`.
+Common startup errors include missing `FPP_USERNAME`, `FPP_PASSWORD`, or `ADMIN_PIN`; a PIN with other than six ASCII digits; a known default PIN; or an incorrect `FPP_URL` in `/etc/songkiosk.env`.
 
 ## 5. Configure the desktop kiosk (startup splash)
 

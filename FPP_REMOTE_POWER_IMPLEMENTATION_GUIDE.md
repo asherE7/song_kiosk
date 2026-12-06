@@ -44,7 +44,7 @@ You need:
 
 1. On a computer or phone connected to your home network, open `http://192.168.50.141`.
 2. Sign in to FPP. Make sure this is the FPP Pi you want the kiosk to control.
-3. If the page does not load, stop here and find FPP's current network address before continuing. The address configured in the kiosk is in `server.py` as `FPP_URL`. It is currently `http://192.168.50.141` with no slash at the end.
+3. If the page does not load, stop here and find FPP's current network address before continuing. The address configured in the kiosk is `FPP_URL` in `/etc/songkiosk.env`. It is currently `http://192.168.50.141` with no slash at the end.
 
 The kiosk Pi also needs to be able to reach this address on your local network.
 

@@ -18,7 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 # ----- EDIT THESE ------------------------------------------------------
-FPP_URL = "http://192.168.50.141"  # your FPP Pi's address (no trailing slash)
+# Set FPP_URL in /etc/songkiosk.env (your FPP Pi's address, no trailing slash).
+FPP_URL = os.environ.get("FPP_URL", "http://192.168.50.141").rstrip("/")
 FPP_USERNAME = os.environ.get("FPP_USERNAME")
 FPP_PASSWORD = os.environ.get("FPP_PASSWORD")
 TUYA_API_URL = os.environ.get("TUYA_API_URL", "").rstrip("/")

@@ -2,7 +2,7 @@
 
 This setup applies only to the Kiosk Pi buttons. FPP Pi controls and Tuya smart-outlet setup are separate; see the [Song Kiosk setup guide](SONGKIOSK_GUIDE.md#fpp-pi-and-tuya-smart-outlet).
 
-The kiosk web server must remain unprivileged (`User=kiosk`). Reboot and shutdown use `sudo -n /usr/bin/systemctl ...`, so the Pi needs a sudoers rule that permits only those two exact commands.
+The kiosk web server must remain unprivileged (`User=kiosk` in the manual unit, or the desktop account used by `setup.sh`). Reboot and shutdown use `sudo -n /usr/bin/systemctl ...`, so the Pi needs a sudoers rule that permits only those two exact commands. The `setup.sh` installer creates the same rules for the account it installs under.
 
 Before starting the updated service, make sure `/etc/songkiosk.env` contains the FPP username/password and a private six-digit `ADMIN_PIN`; see [STARTUP_SPLASH.md](STARTUP_SPLASH.md#configure-service-credentials-and-pin). The server now binds only to `127.0.0.1`, so the kiosk page is available on the Pi itself, not other LAN devices.
 
