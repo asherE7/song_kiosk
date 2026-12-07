@@ -26,7 +26,7 @@ chmod +x setup.sh
 sudo ./setup.sh
 ```
 
-Choose **Install / Update**. Re-running the same option updates the runtime files and preserves `/etc/songkiosk.env`, `playlist_config.json`, `lights_config.json`, `settings.json`, and `admin_pin.json`. The installer copies `setup.sh` into the install directory, so you can re-run `sudo ~/songkiosk/setup.sh` later without keeping the original download. Use **Setup / Reconfigure** to change credentials, repair an installation, or reapply desktop settings, and **Uninstall** to remove everything kiosk-specific. For automation, `setup.sh` also accepts `install`, `setup credentials`, `setup repair`, `setup desktop`, and `uninstall` as direct commands. Run `./setup.sh --help` for the full directions.
+Choose **Install / Update**. Re-running the same option updates the runtime files and preserves `/etc/songkiosk.env`, `playlist_config.json`, `lights_config.json`, `settings.json`, and `admin_pin.json`. The installer copies `setup.sh` into the install directory and links it to `/usr/local/bin/kioskconfig`, so you can re-run `sudo kioskconfig` later from any directory without keeping the original download. Use **Setup / Reconfigure** to change credentials, repair an installation, or reapply desktop settings, and **Uninstall** to remove everything kiosk-specific. For automation, `setup.sh` also accepts `install`, `setup credentials`, `setup repair`, `setup desktop`, and `uninstall` as direct commands. Run `./setup.sh --help` for the full directions.
 
 The manual steps below describe the same deployment if you prefer to do it by hand or need to troubleshoot.
 

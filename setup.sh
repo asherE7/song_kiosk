@@ -26,7 +26,8 @@
 #      systemd-timesyncd.
 #   3. Installs the kiosk into /home/<desktop-user>/songkiosk and copies
 #      setup.sh there for later reconfiguration. Override the location with
-#      the INSTALL_DIR environment variable.
+#      the INSTALL_DIR environment variable. The installed script is linked
+#      to /usr/local/bin/kioskconfig so it can be run as "sudo kioskconfig".
 #   4. Creates /etc/songkiosk.env with FPP_URL, FPP credentials, ADMIN_PIN,
 #      and optional Tuya smart-outlet settings. The file is root-owned 0600.
 #   5. Installs the systemd service and a drop-in that runs it as the desktop
@@ -52,6 +53,7 @@
 #     - both sudoers drop-ins and the clock helper
 #     - the labwc kiosk launcher and the kiosk wallpaper settings
 #     - /etc/songkiosk.env
+#     - the /usr/local/bin/kioskconfig command
 #     - the entire install directory, including playlist/settings/PIN data
 #     - the install log and saved setup state
 #   It also disables desktop autologin so the Pi returns to a graphical login
@@ -73,6 +75,12 @@
 #     cd "/path/to/Song Kiosk"
 #     chmod +x setup.sh
 #     sudo ./setup.sh
+#
+#   Install/Update and Repair also create /usr/local/bin/kioskconfig, a
+#   symlink to the installed copy of this script. After installation the menu
+#   can be opened from any directory with:
+#
+#     sudo kioskconfig
 #
 #   Direct commands for automation:
 #
@@ -140,6 +148,7 @@ DROPIN_PATH="$DROPIN_DIR/10-kiosk-user.conf"
 SUDOERS_POWER="/etc/sudoers.d/songkiosk-power"
 SUDOERS_TIME="/etc/sudoers.d/songkiosk-time"
 TIME_HELPER_DST="/usr/local/sbin/songkiosk_time_control.py"
+KIOSKCONFIG_PATH="/usr/local/bin/kioskconfig"
 TIMESYNCD_DROPIN="/etc/systemd/timesyncd.conf.d/songkiosk.conf"
 STATE_DIR="/var/lib/songkiosk"
 STATE_FILE="$STATE_DIR/install-state"
@@ -766,6 +775,35 @@ install_runtime_files() {
     done
 }
 
+install_launcher() {
+    local target="$INSTALL_DIR/setup.sh"
+    local bin_dir
+    [[ -f "$target" ]] || return 0
+    [[ -x "$target" ]] || chmod 755 "$target"
+    backup_path_once "$KIOSKCONFIG_PATH"
+    bin_dir="$(dirname "$KIOSKCONFIG_PATH")"
+    [[ -d "$bin_dir" ]] || install -d -o root -g root -m 755 "$bin_dir"
+    ln -sfn -- "$target" "$KIOSKCONFIG_PATH"
+    chown -h root:root "$KIOSKCONFIG_PATH"
+    if [[ ! -x "$KIOSKCONFIG_PATH" ]]; then
+        warn "Could not verify $KIOSKCONFIG_PATH. Run 'sudo $target' instead."
+        return 0
+    fi
+    info "Installed command: sudo kioskconfig"
+}
+
+remove_launcher() {
+    local target=""
+    if [[ -L "$KIOSKCONFIG_PATH" ]]; then
+        target="$(readlink -- "$KIOSKCONFIG_PATH" || true)"
+    fi
+    if [[ "$target" == "$INSTALL_DIR"/* ]]; then
+        rm -f -- "$KIOSKCONFIG_PATH"
+    else
+        restore_path "$KIOSKCONFIG_PATH"
+    fi
+}
+
 install_service() {
     local src="$INSTALL_DIR/songkiosk.service"
     [[ -f "$src" ]] || src="$SCRIPT_DIR/songkiosk.service"
@@ -946,6 +984,7 @@ print_summary() {
     info "  Local kiosk URL:   http://127.0.0.1:8080/"
     info "  Autostart file:    $KIOSK_HOME/.config/labwc/autostart"
     info "  Setup script:      $INSTALL_DIR/setup.sh"
+    info "  Config command:    sudo kioskconfig"
     info "  Install log:       $LOG_FILE"
     info ""
     info "Reboot the Pi to apply autologin and desktop changes."
@@ -975,6 +1014,7 @@ install_or_update() {
     install_packages
     systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
     install_runtime_files
+    install_launcher
     ensure_fpp_url
     install_service
     install_privileged
@@ -997,6 +1037,7 @@ repair_installation() {
     install_packages
     systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
     install_runtime_files
+    install_launcher
 
     if [[ -f "$ENV_FILE" ]]; then
         load_env_values
@@ -1027,6 +1068,7 @@ change_credentials() {
     detect_os
     resolve_kiosk_user
     prepare_state
+    install_launcher
     if [[ -f "$ENV_FILE" ]]; then
         load_env_values
         collect_config edit 1
@@ -1065,6 +1107,7 @@ reapply_desktop() {
     [[ -d "$INSTALL_DIR" ]] || die "Install directory not found at $INSTALL_DIR. Run Install / Update first."
     [[ -f "$INSTALL_DIR/kiosk-start.sh" ]] || die "$INSTALL_DIR/kiosk-start.sh is missing. Run Install / Update or Repair first."
     prepare_state
+    install_launcher
     configure_desktop
     save_state
     info "Desktop settings reapplied. Reboot to apply autologin and wallpaper changes."
@@ -1159,6 +1202,7 @@ print_uninstall_summary() {
     info "  Service:       $UNIT_PATH and $DROPIN_PATH"
     info "  Sudoers:       $SUDOERS_POWER and $SUDOERS_TIME"
     info "  Clock helper:  $TIME_HELPER_DST"
+    info "  Command:       $KIOSKCONFIG_PATH"
     info "  Environment:   $ENV_FILE"
     info "  Install dir:   $INSTALL_DIR"
     info "  Log/state:     $LOG_FILE and $STATE_DIR"
@@ -1186,6 +1230,7 @@ uninstall_kiosk() {
     restore_path "$SUDOERS_POWER"
     restore_path "$SUDOERS_TIME"
     restore_path "$TIME_HELPER_DST"
+    remove_launcher
     rm -f "$TIMESYNCD_DROPIN"
     rmdir "$(dirname "$TIMESYNCD_DROPIN")" 2>/dev/null || true
     systemctl try-restart systemd-timesyncd >/dev/null 2>&1 || true

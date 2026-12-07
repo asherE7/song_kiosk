@@ -14,7 +14,7 @@ chmod +x setup.sh
 sudo ./setup.sh
 ```
 
-Choose **Install / Update** for a first-time install or update. The script handles packages, the service, credentials, power/clock permissions, desktop autologin, the Chromium launcher, and the wallpaper, while preserving `/etc/songkiosk.env` and the saved kiosk JSON files on re-runs. It also copies `setup.sh` into the install directory, so later you can run `sudo ~/songkiosk/setup.sh` without the original download. The same script provides **Setup / Reconfigure** and **Uninstall** options, and accepts `install`, `setup credentials`, `setup repair`, `setup desktop`, and `uninstall` as direct commands. Run `./setup.sh --help` for all directions.
+Choose **Install / Update** for a first-time install or update. The script handles packages, the service, credentials, power/clock permissions, desktop autologin, the Chromium launcher, and the wallpaper, while preserving `/etc/songkiosk.env` and the saved kiosk JSON files on re-runs. It also copies `setup.sh` into the install directory and links it to `/usr/local/bin/kioskconfig`, so later you can run `sudo kioskconfig` from any directory without the original download. The same script provides **Setup / Reconfigure** and **Uninstall** options, and accepts `install`, `setup credentials`, `setup repair`, `setup desktop`, and `uninstall` as direct commands. Run `./setup.sh --help` for all directions.
 
 The manual steps below remain available for troubleshooting or a hand-built deployment.
 

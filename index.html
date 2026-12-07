@@ -170,6 +170,21 @@
   .formMsg { min-height: 24px; color: #ffb4b4; font-size: 16px; }
   .formMsg:empty { display: none; }
   .formMsg.success { color: #9fd8b2; }
+  .configCommand {
+    margin: 12px 0 0;
+    padding: 14px 18px;
+    border: 2px solid var(--amber-400);
+    border-radius: 14px;
+    background: #0b1d12;
+    color: var(--amber-400);
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size: clamp(20px, 4vw, 28px);
+    font-weight: 700;
+    letter-spacing: .02em;
+    text-align: center;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
   .powerSlideTrack {
     --slide-fill: 68px;
     position: relative;
@@ -1081,6 +1096,7 @@
       <p id="timeConfigNote" class="hint">FPP always synchronizes its clock with NTP. Its time zone
         and NTP server use the shared values above; manual time is available for the kiosk only.</p>
       <div class="row2">
+        <button id="settingsConfigBtn" class="quiet">Edit Config</button>
         <button id="settingsSaveBtn" class="quiet">Save Settings</button>
         <button id="timeSaveBtn" class="quiet">Save Time Settings</button>
         <button id="settingsPinBtn" class="quiet">Change Admin PIN</button>
@@ -1110,6 +1126,17 @@
         <button id="pinChangeSaveBtn" class="quiet">Save New PIN</button>
         <button id="pinChangeBackBtn" class="quiet">Back to Settings</button>
       </div>
+    </div>
+
+    <div class="panel" id="configPane" style="display:none" inert aria-hidden="true">
+      <h2>Edit Configuration</h2>
+      <p class="hint">Kiosk credentials and system settings are stored in a protected
+        file, so they cannot be changed on this screen.</p>
+      <p class="hint">Connect to this kiosk over SSH and run:</p>
+      <div class="configCommand">sudo kioskconfig</div>
+      <p class="hint">The setup menu lets you change credentials, repair the installation,
+        reapply desktop settings, or uninstall Song Kiosk.</p>
+      <div class="row2"><button id="configBackBtn" class="quiet">Back to Settings</button></div>
     </div>
 
     <div class="panel" id="valueEditorPane" style="display:none" inert aria-hidden="true">
@@ -1262,8 +1289,9 @@
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const visibilityIds = new WeakMap();
   const songAnimationIds = new WeakMap();
-  const paneIds = ['pinPane', 'menuPane', 'settingsPane', 'pinChangePane', 'valueEditorPane',
-    'volPane', 'queuePane', 'lightsPane', 'powerPane', 'fppRebootPane', 'powerConfirmPane', 'playlistPane'];
+  const paneIds = ['pinPane', 'menuPane', 'settingsPane', 'pinChangePane', 'configPane',
+    'valueEditorPane', 'volPane', 'queuePane', 'lightsPane', 'powerPane', 'fppRebootPane',
+    'powerConfirmPane', 'playlistPane'];
   const transitionDuration = 280;
   let toastTimer = null;
   let toastHideTimer = null;
@@ -2101,6 +2129,12 @@
         $('settingsMsg').textContent = 'Could not contact the kiosk server';
       }
     }
+  }
+
+  function showConfigPane() {
+    if (!adminSession) return;
+    resetIdle();
+    showPane('configPane', 1);
   }
 
   function settingInteger(id, label) {
@@ -2988,8 +3022,10 @@
   $('valueEditorCancel').addEventListener('click', cancelValueEditor);
   $('valueEditorConfirm').addEventListener('click', confirmValueEditor);
   $('kioskNtpEnabled').addEventListener('change', updateManualTimeFields);
+  $('settingsConfigBtn').addEventListener('click', showConfigPane);
   $('settingsPinBtn').addEventListener('click', showPinChangePane);
   $('settingsBackBtn').addEventListener('click', () => showMenu(-1));
+  $('configBackBtn').addEventListener('click', showSettingsPane);
   $('pinChangeSaveBtn').addEventListener('click', savePinChange);
   $('pinChangeBackBtn').addEventListener('click', showSettingsPane);
   $('pmSaveBtn').addEventListener('click', savePlaylistManager);
