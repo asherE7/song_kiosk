@@ -47,15 +47,9 @@ ADMIN_SESSION_SECONDS = 300       # how long one PIN unlock authorizes menu acti
 VOLUME_MIN = 00                   # lowest volume the screen can set (percent)
 VOLUME_MAX = 100                  # highest volume the screen can set (percent)
 VOLUME_STEP = 5                   # size of each plus/minus tap (percent)
-# "title" is what the screen shows. "playlist" must match the FPP playlist
-# name exactly (same spelling and capitalization).
-SONGS = [
-    {"title": "Emmanuel", "playlist": "song_1"},
-    {"title": "Christmas Jazz Volume 1", "playlist": "Christmas_Jazz_Vol_1"},
-    {"title": "Christmas Jazz Volume 2", "playlist": "Christmas_Jazz_Vol_2"},
-    {"title": "Lindsy Stirling", "playlist": "Lindsey_Stirling"},
-    {"title": "Frank Sinatra", "playlist": "Frank_Sinatra"},
-]
+# Playlist tiles are configured at runtime and stored in playlist_config.json.
+# A fresh install starts with an empty grid; add playlists from the Settings
+# playlist manager.
 PLAYBACK_MODE_LABELS = {
     "normal": "Play normally",
     "repeat_song": "Repeat song",
@@ -82,12 +76,12 @@ DEFAULT_SETTINGS = {
 }
 settings = dict(DEFAULT_SETTINGS)
 admin_pin_hash = None
-playlist_items = [dict(song) for song in SONGS]
+playlist_items = []
 lights_config = {"idle_playlist": ""}
 lights_runtime = {"error": None}
 lights_io_lock = threading.Lock()
 retired_idle_playlist = None
-TITLES = {s["playlist"]: s["title"] for s in SONGS}
+TITLES = {}
 
 lock = threading.Lock()
 settings_io_lock = threading.Lock()
@@ -346,7 +340,7 @@ def load_playlist_config(path=None):
     try:
         contents = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        items = normalize_playlist_items(SONGS)
+        items = []
         write_playlist_config(items, path)
     else:
         try:

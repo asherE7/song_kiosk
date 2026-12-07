@@ -2,6 +2,8 @@
 
 This guide uses **SFTP**, a secure file-transfer protocol carried over SSH. It copies the startup-splash updates from the Windows project folder to the Raspberry Pi over your local network.
 
+For normal installs and updates, use the single-file `setup.sh` installer described in [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) instead; it downloads the runtime files on the Pi. The manual transfer steps below remain useful for troubleshooting or offline deployment.
+
 For the complete deployment procedure for the current local-only implementation, including environment setup, service installation, verification, and smoke tests, see [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md).
 
 ## Files to transfer

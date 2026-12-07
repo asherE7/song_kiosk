@@ -22,12 +22,17 @@
 # WHAT "INSTALL / UPDATE" DOES
 #   1. Verifies this is Raspberry Pi OS Trixie Desktop with lightdm, labwc,
 #      pcmanfm, raspi-config, systemd, and Python 3.
-#   2. Installs missing packages: Chromium, curl, iproute2, and
-#      systemd-timesyncd.
-#   3. Installs the kiosk into /home/<desktop-user>/songkiosk and copies
-#      setup.sh there for later reconfiguration. Override the location with
-#      the INSTALL_DIR environment variable. The installed script is linked
-#      to /usr/local/bin/kioskconfig so it can be run as "sudo kioskconfig".
+#   2. Installs missing packages: Chromium, curl, tar, ca-certificates,
+#      iproute2, and systemd-timesyncd.
+#   3. Downloads the runtime files from the Song Kiosk GitHub repository
+#      (asherE7/song_kiosk, branch main by default), verifies them, and
+#      installs them into /home/<desktop-user>/songkiosk. Only this setup.sh
+#      file needs to exist locally. Override the source with --repo/--ref or
+#      the SONGKIOSK_REPO/SONGKIOSK_REF environment variables; override the
+#      install location with INSTALL_DIR. When the archive contains setup.sh,
+#      that copy is installed and linked to /usr/local/bin/kioskconfig, so the
+#      command reflects the newest downloaded version; otherwise the running
+#      setup.sh is installed instead.
 #   4. Creates /etc/songkiosk.env with FPP_URL, FPP credentials, ADMIN_PIN,
 #      and optional Tuya smart-outlet settings. The file is root-owned 0600.
 #   5. Installs the systemd service and a drop-in that runs it as the desktop
@@ -70,17 +75,26 @@
 #     code are only needed for smart-outlet controls. You can skip them.
 #
 # HOW TO RUN
-#   Copy or clone this project onto the Pi, then run one of:
+#   Place setup.sh on the Pi by itself; no other project files are needed.
 #
-#     cd "/path/to/Song Kiosk"
+#     curl -fsSL https://raw.githubusercontent.com/asherE7/song_kiosk/main/setup.sh -o setup.sh
 #     chmod +x setup.sh
 #     sudo ./setup.sh
 #
-#   Install/Update and Repair also create /usr/local/bin/kioskconfig, a
-#   symlink to the installed copy of this script. After installation the menu
-#   can be opened from any directory with:
+#   The GitHub repository must be public because the Pi downloads the runtime
+#   files from it over HTTPS. If you copied setup.sh from Windows or lost the
+#   executable bit, run "sudo bash setup.sh".
+#
+#   Install/Update and Repair install the downloaded copy of this script and
+#   create /usr/local/bin/kioskconfig, a symlink to it. After installation the
+#   menu can be opened from any directory with:
 #
 #     sudo kioskconfig
+#
+#   Each Install/Update or Repair downloads the current runtime files from
+#   GitHub, so kioskconfig reflects the newest downloaded setup.sh when the
+#   archive includes one. Commands that do not download (credentials, desktop,
+#   uninstall) keep using the installed copy.
 #
 #   Direct commands for automation:
 #
@@ -91,19 +105,24 @@
 #     sudo ./setup.sh uninstall
 #     sudo ./setup.sh --help
 #     sudo ./setup.sh --no-reboot install
+#     sudo ./setup.sh --ref v1.6-stable install
+#     sudo ./setup.sh --repo asherE7/song_kiosk --ref main install
 #
 #   The script can also be run as "sudo bash setup.sh" if the executable bit
 #   was lost while copying from Windows.
 #
 # ENVIRONMENT OVERRIDES (for unattended installs)
-#   KIOSK_USER, INSTALL_DIR, FPP_URL, FPP_USERNAME, FPP_PASSWORD, ADMIN_PIN,
-#   TUYA_API_URL, TUYA_ACCESS_ID, TUYA_ACCESS_SECRET, TUYA_DEVICE_ID,
-#   TUYA_SWITCH_CODE.
+#   KIOSK_USER, INSTALL_DIR, SONGKIOSK_REPO, SONGKIOSK_REF, FPP_URL,
+#   FPP_USERNAME, FPP_PASSWORD, ADMIN_PIN, TUYA_API_URL, TUYA_ACCESS_ID,
+#   TUYA_ACCESS_SECRET, TUYA_DEVICE_ID, TUYA_SWITCH_CODE.
 #
 #   Example:
 #     sudo FPP_URL=http://192.168.50.141 \
 #          FPP_USERNAME=fpp FPP_PASSWORD='secret' \
 #          ADMIN_PIN=573924 ./setup.sh install --no-reboot
+#
+#   SONGKIOSK_REF may be a branch, tag, or commit SHA. An advanced testing
+#   override, SONGKIOSK_RUNTIME_URL, replaces the archive URL entirely.
 #
 #   Avoid putting secrets in shell history where possible. Interactive prompts
 #   hide password and PIN input and are safer for one-off installs.
@@ -138,7 +157,6 @@
 set -Eeuo pipefail
 
 SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")"
-SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
 
 SERVICE_NAME="songkiosk.service"
 ENV_FILE="/etc/songkiosk.env"
@@ -157,6 +175,27 @@ LOG_FILE="/var/log/songkiosk-install.log"
 DEFAULT_FPP_URL="http://192.168.50.141"
 DEFAULT_TUYA_URL="https://openapi.tuyaus.com"
 MARKER_NAME=".songkiosk-install"
+
+DEFAULT_REPO="asherE7/song_kiosk"
+DEFAULT_REF="main"
+RUNTIME_REPO="${SONGKIOSK_REPO:-$DEFAULT_REPO}"
+RUNTIME_REF="${SONGKIOSK_REF:-$DEFAULT_REF}"
+RUNTIME_ARCHIVE_URL="${SONGKIOSK_RUNTIME_URL:-}"
+RUNTIME_DIR=""
+RUNTIME_STAGE=""
+RUNTIME_SHA256=""
+RUNTIME_COMMIT=""
+RUNTIME_FILES=(
+    "server.py"
+    "index.html"
+    "startup.html"
+    "kiosk-start.sh"
+    "songkiosk_time_control.py"
+    "songkiosk.service"
+    "Site Logo Transparent 4.png"
+)
+RUNTIME_SETUP_SOURCE=""
+RUNTIME_SETUP_FROM_ARCHIVE=0
 
 COMMAND=""
 SETUP_ACTION=""
@@ -180,6 +219,13 @@ on_error() {
     exit "$status"
 }
 trap 'on_error $LINENO' ERR
+
+cleanup_runtime_stage() {
+    if [[ -n "${RUNTIME_STAGE:-}" && -d "$RUNTIME_STAGE" ]]; then
+        rm -rf -- "$RUNTIME_STAGE"
+    fi
+}
+trap cleanup_runtime_stage EXIT
 
 info() {
     printf '%s\n' "$*"
@@ -207,6 +253,24 @@ parse_args() {
                 ;;
             --no-reboot)
                 NO_REBOOT=1
+                shift
+                ;;
+            --repo)
+                (($# >= 2)) || die "--repo requires OWNER/REPO (for example asherE7/song_kiosk)."
+                RUNTIME_REPO="$2"
+                shift 2
+                ;;
+            --repo=*)
+                RUNTIME_REPO="${1#*=}"
+                shift
+                ;;
+            --ref)
+                (($# >= 2)) || die "--ref requires a branch, tag, or commit SHA."
+                RUNTIME_REF="$2"
+                shift 2
+                ;;
+            --ref=*)
+                RUNTIME_REF="${1#*=}"
                 shift
                 ;;
             install|update)
@@ -245,7 +309,7 @@ ensure_root() {
     info "Administrator privileges are required. Re-running setup.sh with sudo..."
     # Re-exec through bash so this also works when the executable bit was
     # lost while copying the project from Windows.
-    exec sudo --preserve-env=KIOSK_USER,INSTALL_DIR,FPP_URL,FPP_USERNAME,FPP_PASSWORD,ADMIN_PIN,TUYA_API_URL,TUYA_ACCESS_ID,TUYA_ACCESS_SECRET,TUYA_DEVICE_ID,TUYA_SWITCH_CODE -- bash "$SCRIPT_PATH" "$@"
+    exec sudo --preserve-env=KIOSK_USER,INSTALL_DIR,SONGKIOSK_REPO,SONGKIOSK_REF,SONGKIOSK_RUNTIME_URL,FPP_URL,FPP_USERNAME,FPP_PASSWORD,ADMIN_PIN,TUYA_API_URL,TUYA_ACCESS_ID,TUYA_ACCESS_SECRET,TUYA_DEVICE_ID,TUYA_SWITCH_CODE -- bash "$SCRIPT_PATH" "$@"
 }
 
 init_logging() {
@@ -343,18 +407,111 @@ resolve_kiosk_user() {
     fi
 }
 
-validate_project() {
-    local file
-    for file in \
-        "server.py" \
-        "index.html" \
-        "startup.html" \
-        "kiosk-start.sh" \
-        "songkiosk.service" \
-        "songkiosk_time_control.py" \
-        "Site Logo Transparent 4.png"; do
-        [[ -f "$SCRIPT_DIR/$file" ]] || die "Missing '$file' next to setup.sh. Run setup.sh from the project folder and make sure all runtime files were copied."
+validate_runtime_source() {
+    [[ "$RUNTIME_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || \
+        die "Invalid repository '$RUNTIME_REPO'. Use OWNER/REPO, for example asherE7/song_kiosk."
+    [[ -n "$RUNTIME_REF" ]] || die "--ref may not be empty."
+    [[ "$RUNTIME_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || \
+        die "Invalid ref '$RUNTIME_REF'. Use a branch, tag, or commit SHA."
+    [[ "$RUNTIME_REF" != *..* && "$RUNTIME_REF" != -* ]] || die "Invalid ref '$RUNTIME_REF'."
+    if [[ -z "$RUNTIME_ARCHIVE_URL" ]]; then
+        RUNTIME_ARCHIVE_URL="https://github.com/$RUNTIME_REPO/archive/$RUNTIME_REF.tar.gz"
+    fi
+    [[ "$RUNTIME_ARCHIVE_URL" =~ ^https?://[^[:space:]]+$ ]] || die "Invalid runtime archive URL."
+    case "$RUNTIME_ARCHIVE_URL" in
+        https://*) ;;
+        http://127.0.0.1[:/]*|http://localhost[:/]*) warn "Downloading runtime files over plain HTTP from a local test server." ;;
+        *) die "The runtime archive URL must use HTTPS." ;;
+    esac
+    command -v curl >/dev/null 2>&1 || die "curl is required to download the runtime files."
+    command -v tar >/dev/null 2>&1 || die "tar is required to unpack the runtime files."
+    command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required to verify the runtime files."
+    command -v od >/dev/null 2>&1 || die "od is required to verify the runtime files."
+}
+
+log_runtime_source() {
+    local json="" line
+    RUNTIME_COMMIT=""
+    [[ "$RUNTIME_REF" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
+    json="$(curl -fsSL --connect-timeout 3 --max-time 5 \
+        "https://api.github.com/repos/$RUNTIME_REPO/commits/$RUNTIME_REF" 2>/dev/null || true)"
+    [[ -n "$json" ]] || return 0
+    while IFS= read -r line; do
+        if [[ "$line" =~ \"sha\":[[:space:]]*\"([0-9a-f]{40})\" ]]; then
+            RUNTIME_COMMIT="${BASH_REMATCH[1]}"
+            break
+        fi
+    done <<<"$json"
+}
+
+validate_runtime_files() {
+    local file logo_magic
+    [[ -n "$RUNTIME_DIR" && -d "$RUNTIME_DIR" ]] || die "Internal error: the runtime files were not unpacked."
+    for file in "${RUNTIME_FILES[@]}"; do
+        [[ -f "$RUNTIME_DIR/$file" ]] || die "The downloaded archive is missing '$file'."
+        [[ -s "$RUNTIME_DIR/$file" ]] || die "The downloaded '$file' is empty."
     done
+
+    python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$RUNTIME_DIR/server.py" || \
+        die "The downloaded server.py failed the Python syntax check."
+    python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$RUNTIME_DIR/songkiosk_time_control.py" || \
+        die "The downloaded songkiosk_time_control.py failed the Python syntax check."
+    bash -n "$RUNTIME_DIR/kiosk-start.sh" || die "The downloaded kiosk-start.sh failed the shell syntax check."
+
+    if [[ -f "$RUNTIME_DIR/setup.sh" && -s "$RUNTIME_DIR/setup.sh" ]]; then
+        bash -n "$RUNTIME_DIR/setup.sh" || die "The downloaded setup.sh failed the shell syntax check."
+        RUNTIME_SETUP_SOURCE="$RUNTIME_DIR/setup.sh"
+        RUNTIME_SETUP_FROM_ARCHIVE=1
+    else
+        warn "The downloaded archive does not contain setup.sh; installing the running setup.sh instead."
+        bash -n "$SCRIPT_PATH" || die "The running setup.sh failed the shell syntax check."
+        RUNTIME_SETUP_SOURCE="$SCRIPT_PATH"
+        RUNTIME_SETUP_FROM_ARCHIVE=0
+    fi
+
+    grep -qi '<html' "$RUNTIME_DIR/index.html" || die "The downloaded index.html does not look like an HTML page."
+    grep -qi '<html' "$RUNTIME_DIR/startup.html" || die "The downloaded startup.html does not look like an HTML page."
+    grep -q '^\[Service\]' "$RUNTIME_DIR/songkiosk.service" && \
+        grep -q '^ExecStart=' "$RUNTIME_DIR/songkiosk.service" || \
+        die "The downloaded songkiosk.service does not look like a systemd service."
+    logo_magic="$(od -An -tx1 -N8 "$RUNTIME_DIR/Site Logo Transparent 4.png" | tr -d ' \n')"
+    [[ "$logo_magic" == "89504e470d0a1a0a" ]] || die "The downloaded logo is not a PNG file."
+}
+
+fetch_runtime() {
+    local archive magic
+    validate_runtime_source
+
+    info "Downloading runtime files from $RUNTIME_ARCHIVE_URL"
+    RUNTIME_STAGE="$(mktemp -d "${TMPDIR:-/var/tmp}/songkiosk-runtime.XXXXXX")"
+    chmod 700 "$RUNTIME_STAGE"
+    archive="$RUNTIME_STAGE/runtime.tar.gz"
+
+    if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 300 \
+        --output "$archive" -- "$RUNTIME_ARCHIVE_URL"; then
+        die "Could not download the runtime files from $RUNTIME_ARCHIVE_URL. Confirm https://github.com/$RUNTIME_REPO is public and the ref '$RUNTIME_REF' exists, then check the Pi's network connection."
+    fi
+    [[ -s "$archive" ]] || die "The downloaded runtime archive is empty."
+    magic="$(od -An -tx1 -N2 "$archive" | tr -d ' \n')"
+    [[ "$magic" == "1f8b" ]] || \
+        die "The downloaded runtime archive is not a gzip file. The repository or ref may not be public."
+    RUNTIME_SHA256="$(sha256sum "$archive" | awk '{print $1}')"
+    [[ -n "$RUNTIME_SHA256" ]] || die "Could not checksum the downloaded runtime archive."
+
+    mkdir -p "$RUNTIME_STAGE/runtime"
+    chmod 700 "$RUNTIME_STAGE/runtime"
+    if ! tar -xzf "$archive" -C "$RUNTIME_STAGE/runtime" \
+        --strip-components=1 --no-same-owner --no-same-permissions; then
+        die "Could not unpack the runtime archive."
+    fi
+    RUNTIME_DIR="$RUNTIME_STAGE/runtime"
+    validate_runtime_files
+    log_runtime_source
+
+    info "Verified runtime files: $RUNTIME_REPO@$RUNTIME_REF (sha256 $RUNTIME_SHA256)"
+    if [[ -n "$RUNTIME_COMMIT" ]]; then
+        info "Resolved commit: $RUNTIME_COMMIT"
+    fi
 }
 
 detect_os() {
@@ -381,7 +538,7 @@ install_packages() {
     info "Updating package lists..."
     apt-get update
     info "Installing required packages..."
-    apt-get install -y curl python3 iproute2 systemd-timesyncd
+    apt-get install -y curl ca-certificates tar gzip python3 iproute2 systemd-timesyncd
     if ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
         info "Installing Chromium..."
         apt-get install -y chromium || apt-get install -y chromium-browser || die "Could not install Chromium."
@@ -389,6 +546,8 @@ install_packages() {
     command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1 || \
         die "Chromium is not installed after package installation."
     command -v curl >/dev/null 2>&1 || die "curl is missing after package installation."
+    command -v tar >/dev/null 2>&1 || die "tar is missing after package installation."
+    command -v gzip >/dev/null 2>&1 || die "gzip is missing after package installation."
     command -v ss >/dev/null 2>&1 || die "ss is missing after package installation."
     systemctl enable --now systemd-timesyncd >/dev/null 2>&1 || warn "Could not enable systemd-timesyncd; clock synchronization may be unavailable."
 }
@@ -723,34 +882,35 @@ restore_path() {
 }
 
 install_runtime_files() {
-    local files=(
-        "server.py"
-        "index.html"
-        "startup.html"
-        "kiosk-start.sh"
-        "setup.sh"
-        "songkiosk_time_control.py"
-        "songkiosk.service"
-        "Site Logo Transparent 4.png"
-    )
-    local file src dst mode
+    local file src dst mode tmp
+    [[ -n "$RUNTIME_DIR" && -d "$RUNTIME_DIR" ]] || die "Internal error: the runtime files were not downloaded."
 
     install -d -o "$KIOSK_USER" -g "$KIOSK_GROUP" -m 755 "$INSTALL_DIR"
     chown "$KIOSK_USER:$KIOSK_GROUP" "$INSTALL_DIR"
     chmod 755 "$INSTALL_DIR"
-    printf 'Installed by setup.sh on %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$INSTALL_DIR/$MARKER_NAME"
+    {
+        printf 'Installed by setup.sh on %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
+        printf 'Source: https://github.com/%s\n' "$RUNTIME_REPO"
+        printf 'Ref: %s\n' "$RUNTIME_REF"
+        if [[ -n "$RUNTIME_COMMIT" ]]; then
+            printf 'Commit: %s\n' "$RUNTIME_COMMIT"
+        fi
+        if ((RUNTIME_SETUP_FROM_ARCHIVE)); then
+            printf 'Setup script: downloaded\n'
+        else
+            printf 'Setup script: running copy\n'
+        fi
+        printf 'Archive sha256: %s\n' "$RUNTIME_SHA256"
+    } >"$INSTALL_DIR/$MARKER_NAME"
     chown "$KIOSK_USER:$KIOSK_GROUP" "$INSTALL_DIR/$MARKER_NAME"
     chmod 644 "$INSTALL_DIR/$MARKER_NAME"
 
-    for file in "${files[@]}"; do
-        src="$SCRIPT_DIR/$file"
-        [[ "$file" == "setup.sh" ]] && src="$SCRIPT_PATH"
+    for file in "${RUNTIME_FILES[@]}"; do
+        src="$RUNTIME_DIR/$file"
         dst="$INSTALL_DIR/$file"
         mode=644
-        [[ "$file" == "kiosk-start.sh" || "$file" == "setup.sh" ]] && mode=755
-        if [[ "$(realpath -m -- "$src")" != "$(realpath -m -- "$dst")" ]]; then
-            install -o "$KIOSK_USER" -g "$KIOSK_GROUP" -m "$mode" -- "$src" "$dst"
-        fi
+        [[ "$file" == "kiosk-start.sh" ]] && mode=755
+        install -o "$KIOSK_USER" -g "$KIOSK_GROUP" -m "$mode" -- "$src" "$dst"
         if [[ "$file" != *.png ]]; then
             sed -i 's/\r$//' "$dst"
         fi
@@ -759,12 +919,39 @@ install_runtime_files() {
         chmod "$mode" "$dst"
     done
 
+    # Install the setup.sh used by future kioskconfig runs. Prefer the
+    # downloaded copy; fall back to the running script when the archive does
+    # not contain one (for example, an older branch that predates setup.sh).
+    src="$RUNTIME_SETUP_SOURCE"
+    dst="$INSTALL_DIR/setup.sh"
+    [[ -n "$src" && -f "$src" ]] || die "Internal error: no setup.sh is available to install."
+    if [[ "$(realpath -m -- "$src")" != "$(realpath -m -- "$dst")" ]]; then
+        # This file may be the running copy when invoked through kioskconfig.
+        # Write a replacement and rename it into place so the running bash
+        # process keeps its original inode.
+        if [[ -f "$dst" ]]; then
+            backup_path_once "$dst"
+        fi
+        tmp="$(mktemp "$INSTALL_DIR/.setup.sh.XXXXXX")"
+        install -o "$KIOSK_USER" -g "$KIOSK_GROUP" -m 755 -- "$src" "$tmp"
+        sed -i 's/\r$//' "$tmp"
+        chown "$KIOSK_USER:$KIOSK_GROUP" "$tmp"
+        chmod 755 "$tmp"
+        mv -f -- "$tmp" "$dst"
+    fi
+    if ((RUNTIME_SETUP_FROM_ARCHIVE)); then
+        info "Installed setup.sh from $RUNTIME_REPO@$RUNTIME_REF."
+    else
+        info "Installed the running setup.sh for kioskconfig."
+    fi
+
     chmod 755 "$INSTALL_DIR/kiosk-start.sh"
     chown "$KIOSK_USER:$KIOSK_GROUP" "$INSTALL_DIR/kiosk-start.sh"
 
     python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$INSTALL_DIR/server.py"
     python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$INSTALL_DIR/songkiosk_time_control.py"
     bash -n "$INSTALL_DIR/kiosk-start.sh"
+    bash -n "$INSTALL_DIR/setup.sh"
 
     for file in playlist_config.json lights_config.json settings.json admin_pin.json; do
         if [[ -f "$INSTALL_DIR/$file" ]]; then
@@ -806,8 +993,7 @@ remove_launcher() {
 
 install_service() {
     local src="$INSTALL_DIR/songkiosk.service"
-    [[ -f "$src" ]] || src="$SCRIPT_DIR/songkiosk.service"
-    [[ -f "$src" ]] || die "songkiosk.service was not found."
+    [[ -f "$src" ]] || die "songkiosk.service was not found in $INSTALL_DIR."
     backup_path_once "$UNIT_PATH"
     backup_path_once "$DROPIN_PATH"
     install -o root -g root -m 644 "$src" "$UNIT_PATH"
@@ -829,8 +1015,7 @@ install_service() {
 install_privileged() {
     local src="$INSTALL_DIR/songkiosk_time_control.py"
     local tmp_power tmp_time
-    [[ -f "$src" ]] || src="$SCRIPT_DIR/songkiosk_time_control.py"
-    [[ -f "$src" ]] || die "songkiosk_time_control.py was not found."
+    [[ -f "$src" ]] || die "songkiosk_time_control.py was not found in $INSTALL_DIR."
 
     backup_path_once "$TIME_HELPER_DST"
     install -o root -g root -m 755 "$src" "$TIME_HELPER_DST"
@@ -985,17 +1170,28 @@ print_summary() {
     info "  Autostart file:    $KIOSK_HOME/.config/labwc/autostart"
     info "  Setup script:      $INSTALL_DIR/setup.sh"
     info "  Config command:    sudo kioskconfig"
+    info "  Runtime source:    $RUNTIME_REPO@$RUNTIME_REF"
+    if ((RUNTIME_SETUP_FROM_ARCHIVE)); then
+        info "  Setup.sh source:   downloaded"
+    else
+        info "  Setup.sh source:   running copy"
+    fi
+    if [[ -n "$RUNTIME_COMMIT" ]]; then
+        info "  Source commit:     $RUNTIME_COMMIT"
+    fi
+    info "  Archive sha256:    $RUNTIME_SHA256"
     info "  Install log:       $LOG_FILE"
     info ""
     info "Reboot the Pi to apply autologin and desktop changes."
 }
 
 install_or_update() {
-    validate_project
     detect_os
     resolve_kiosk_user
     info "Installing Song Kiosk for $KIOSK_USER in $INSTALL_DIR"
     prepare_state
+    install_packages
+    fetch_runtime
 
     if [[ -f "$ENV_FILE" ]]; then
         load_env_values
@@ -1011,7 +1207,6 @@ install_or_update() {
         write_env_file
     fi
 
-    install_packages
     systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
     install_runtime_files
     install_launcher
@@ -1028,13 +1223,13 @@ install_or_update() {
 }
 
 repair_installation() {
-    validate_project
     detect_os
     resolve_kiosk_user
     info "Repairing Song Kiosk for $KIOSK_USER in $INSTALL_DIR"
     prepare_state
-
     install_packages
+    fetch_runtime
+
     systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
     install_runtime_files
     install_launcher

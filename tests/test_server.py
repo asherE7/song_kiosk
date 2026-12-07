@@ -12,6 +12,13 @@ from unittest.mock import Mock, call, patch
 import server as kiosk
 
 
+HTTP_TEST_PLAYLISTS = [
+    {"playlist": "song_1", "title": "Emmanuel"},
+    {"playlist": "Christmas_Jazz_Vol_1", "title": "Christmas Jazz Volume 1"},
+    {"playlist": "Lindsey_Stirling", "title": "Lindsy Stirling"},
+]
+
+
 class ConfigTests(unittest.TestCase):
     def test_requires_a_private_six_digit_pin(self):
         with patch.object(kiosk, "FPP_USERNAME", "user"), \
@@ -79,6 +86,14 @@ class ConfigTests(unittest.TestCase):
         settings["kiosk_local_time"] = "not-a-time"
         with self.assertRaisesRegex(ValueError, "valid manual date"):
             kiosk.validate_time_settings(settings)
+
+    def test_missing_playlist_configuration_starts_empty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "playlists.json")
+            loaded = kiosk.load_playlist_config(path)
+            self.assertEqual(loaded, [])
+            with open(path, encoding="utf-8") as config_file:
+                self.assertEqual(json.load(config_file), [])
 
     def test_loads_and_saves_lights_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -491,6 +506,7 @@ class HttpRequestTests(unittest.TestCase):
         kiosk.load_lights_config()
         kiosk.MAX_QUEUE = 1
         kiosk.load_playlist_config()
+        kiosk.apply_playlist_items(HTTP_TEST_PLAYLISTS)
         with kiosk.lock:
             kiosk.queue.clear()
             kiosk.flags["paused"] = False
@@ -632,11 +648,12 @@ class HttpRequestTests(unittest.TestCase):
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertEqual(data["available"], ["song_1", "extra_show"])
-        self.assertEqual(data["selected"], kiosk.SONGS)
+        self.assertEqual(data["selected"], HTTP_TEST_PLAYLISTS)
         request.assert_called_once_with("/api/playlists")
 
     def test_playlist_manager_saves_order_and_preserves_titles(self):
         token = self.manager_token()
+        kiosk.apply_playlist_items([{"playlist": "song_1", "title": "Emmanuel"}])
         with patch.object(kiosk, "fpp_request", return_value='["song_1", "extra_show"]'):
             status, body = self.post("/api/playlist-manager/save", {
                 "token": token,
@@ -652,7 +669,6 @@ class HttpRequestTests(unittest.TestCase):
         self.assertEqual(kiosk.current_playlist_items(), data["selected"])
         with open(kiosk.PLAYLIST_CONFIG_PATH, encoding="utf-8") as config_file:
             self.assertEqual(json.load(config_file), data["selected"])
-        kiosk.apply_playlist_items(kiosk.SONGS)
         self.assertEqual(kiosk.load_playlist_config(), data["selected"])
 
     def test_playlist_manager_rejects_unknown_and_duplicate_names(self):

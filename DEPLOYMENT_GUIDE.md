@@ -6,15 +6,17 @@ For screenshots and WinSCP connection details, see [WINSCP_GUIDE.md](WINSCP_GUID
 
 ## Quick install with setup.sh
 
-On a fresh Raspberry Pi OS Trixie Desktop installation, copy or clone this project onto the Pi and run the menu-driven installer:
+On a fresh Raspberry Pi OS Trixie Desktop installation, download only `setup.sh` and run the menu-driven installer. The GitHub repository must be public so the Pi can fetch the runtime files:
 
 ```sh
-cd "/path/to/Song Kiosk"
+curl -fsSL https://raw.githubusercontent.com/asherE7/song_kiosk/main/setup.sh -o setup.sh
 chmod +x setup.sh
 sudo ./setup.sh
 ```
 
-Choose **Install / Update** for a first-time install or update. The script handles packages, the service, credentials, power/clock permissions, desktop autologin, the Chromium launcher, and the wallpaper, while preserving `/etc/songkiosk.env` and the saved kiosk JSON files on re-runs. It also copies `setup.sh` into the install directory and links it to `/usr/local/bin/kioskconfig`, so later you can run `sudo kioskconfig` from any directory without the original download. The same script provides **Setup / Reconfigure** and **Uninstall** options, and accepts `install`, `setup credentials`, `setup repair`, `setup desktop`, and `uninstall` as direct commands. Run `./setup.sh --help` for all directions.
+If `curl` is unavailable, or you copied the file from Windows, transfer just `setup.sh` to the Pi and run `sudo bash setup.sh`.
+
+Choose **Install / Update** for a first-time install or update. The script downloads the current runtime files and, when the repository contains one, the latest copy of `setup.sh` from `asherE7/song_kiosk` branch `main`, verifies them, and installs them while preserving `/etc/songkiosk.env` and the saved kiosk JSON files on re-runs. It handles packages, the service, credentials, power/clock permissions, desktop autologin, the Chromium launcher, and the wallpaper. The downloaded `setup.sh` is installed in the kiosk directory and linked to `/usr/local/bin/kioskconfig`, so later you can run `sudo kioskconfig` from any directory and it reflects the newest downloaded version; if the archive has no `setup.sh`, the running copy is installed instead. Use `--ref` to install a different branch, tag, or commit (for example `sudo ./setup.sh --ref v1.6-stable install`) and `--repo` to use a fork. Commands that do not download (credentials, desktop, uninstall) work offline from the installed copy. The same script provides **Setup / Reconfigure** and **Uninstall** options, and accepts `install`, `setup credentials`, `setup repair`, `setup desktop`, and `uninstall` as direct commands. Run `./setup.sh --help` for all directions.
 
 The manual steps below remain available for troubleshooting or a hand-built deployment.
 
@@ -92,7 +94,7 @@ sudo chown kiosk:kiosk /home/kiosk/songkiosk/server.py \
 sudo chmod +x /home/kiosk/songkiosk/kiosk-start.sh
 ```
 
-The server creates `/home/kiosk/songkiosk/playlist_config.json` on first start using the current five playlists. The `kiosk` service account needs write permission to the project directory so it can save playlist changes. If this file already exists, preserve it during updates and ensure it is owned by `kiosk`:
+The server creates `/home/kiosk/songkiosk/playlist_config.json` on first start with an empty playlist grid. Add playlist tiles from the kiosk's Settings playlist manager. The `kiosk` service account needs write permission to the project directory so it can save playlist changes. If this file already exists, preserve it during updates and ensure it is owned by `kiosk`:
 
 ```sh
 if [ -f /home/kiosk/songkiosk/playlist_config.json ]; then
@@ -169,6 +171,17 @@ On the Pi's touchscreen, verify:
 The playlist button selection and order are stored in `playlist_config.json`; do not overwrite this file when updating the kiosk. The queue and PIN lockout/session state are in memory. A service restart clears queued songs and active admin tokens. The kiosk is intentionally not accessible from phones or other LAN computers. FPP authentication currently uses HTTP Basic Auth over HTTP, so only use it on a trusted/isolated local network.
 
 ## Updating an existing installation
+
+The simplest update is to run the installer again. It downloads and verifies the current runtime files and `setup.sh`, then preserves the saved kiosk JSON files:
+
+```sh
+sudo kioskconfig
+# choose Setup / Reconfigure -> Repair installation, or Install / Update
+```
+
+You can also download a fresh `setup.sh` and run `sudo ./setup.sh install`; add `--ref v1.6-stable` to pin a release instead of following `main`.
+
+If you update by hand instead:
 
 1. Keep the existing protected `/etc/songkiosk.env`; do not overwrite it with a project copy.
 2. Run the tests on the development machine.
