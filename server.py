@@ -87,8 +87,11 @@ DJ_HTML_PATH = HERE / "dj.html"
 TIME_HELPER_PATH = "/usr/local/sbin/songkiosk_time_control.py"
 PIN_HASH_ITERATIONS = 300000
 DJ_PLAYLIST_PREFIX = "__songkiosk_dj_"
+DJ_BACKGROUND_PREFIX = DJ_PLAYLIST_PREFIX + "bg_"
 DJ_PLAYBACK_START_GRACE = 4.0
 DJ_PLAYBACK_END_POLLS = 2
+DJ_BACKGROUND_END_SLACK = 0.5
+DJ_BACKGROUND_DURATION_RETRY = 15.0
 DJ_AUDIO_EXTENSIONS = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".oga", ".opus"}
 DJ_VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".mpg", ".mpeg"}
 DJ_DATA_VERSION = 1
@@ -133,6 +136,7 @@ dj_state = {
 dj_runtime = {
     "enter_error": None, "last_error": None,
     "playback_started_at": 0.0, "playback_missed_polls": 0,
+    "background": None,
 }
 fpp_power_operation = {
     "id": None, "action": None, "status": "idle", "message": "",
@@ -633,12 +637,59 @@ def fpp_write_playlist(name, entries):
 
 def fpp_delete_playlist(name):
     """Best-effort cleanup of a generated DJ playlist."""
-    if not isinstance(name, str) or not name.startswith(DJ_PLAYLIST_PREFIX):
+    if (not isinstance(name, str) or not name.startswith(DJ_PLAYLIST_PREFIX) or
+            name.startswith(DJ_BACKGROUND_PREFIX)):
         return
     try:
         fpp_api_request("DELETE", "/api/playlist/" + urllib.parse.quote(name, safe=""))
     except Exception as exc:
         print("DJ playlist cleanup error:", exc, flush=True)
+
+
+def _fpp_run_command(path):
+    response = fpp_request(path)
+    if not isinstance(response, str) or not response.strip():
+        return
+    try:
+        result = json.loads(response)
+    except json.JSONDecodeError:
+        return
+    if isinstance(result, dict) and result.get("Status") == "Error":
+        raise FppAPIError(result.get("Message") or "FPP rejected the command.")
+
+
+def fpp_play_background_media(name):
+    """Play one media file through FPP's background Play Media command."""
+    if (not isinstance(name, str) or not name or len(name) > 255 or
+            "/" in name or "\\" in name):
+        raise ValueError("Choose a valid media file.")
+    _fpp_run_command(
+        "/api/command/Play%20Media/" + urllib.parse.quote(name, safe="") + "/1/0")
+
+
+def fpp_stop_background_media():
+    """Stop command-started media without interrupting any running playlist."""
+    _fpp_run_command("/api/command/Stop%20All%20Media")
+
+
+def fpp_media_duration(name):
+    """Ask FPP for the duration of a media file in seconds."""
+    path = "/api/media/" + urllib.parse.quote(name, safe="") + "/duration"
+    result = json.loads(fpp_request(path))
+    if not isinstance(result, dict) or not result:
+        raise ValueError("FPP returned an unexpected media duration.")
+    info = result.get(name)
+    if not isinstance(info, dict):
+        if len(result) == 1:
+            info = next(iter(result.values()))
+        else:
+            info = None
+    if not isinstance(info, dict):
+        raise ValueError("FPP returned an unexpected media duration.")
+    duration = to_float(info.get("duration"))
+    if duration is None or duration <= 0:
+        raise ValueError("FPP returned an invalid media duration.")
+    return duration
 
 
 def sanitize_audio_filename(raw_name):
@@ -894,7 +945,7 @@ def load_dj_data(path=None):
         dj_state = value
         dj_runtime.update(
             enter_error=None, last_error=None,
-            playback_started_at=0.0, playback_missed_polls=0)
+            playback_started_at=0.0, playback_missed_polls=0, background=None)
     return copy.deepcopy(value)
 
 
@@ -1424,6 +1475,17 @@ def strip_sequence_extension(name):
     return base
 
 
+def _dj_playback_is_background(playback):
+    return bool(
+        isinstance(playback, dict) and
+        isinstance(playback.get("fpp_playlist"), str) and
+        playback["fpp_playlist"].startswith(DJ_BACKGROUND_PREFIX))
+
+
+def _dj_is_background_token(name):
+    return isinstance(name, str) and name.startswith(DJ_BACKGROUND_PREFIX)
+
+
 def _dj_media_base_name(name):
     return os.path.splitext(name)[0]
 
@@ -1550,7 +1612,7 @@ def dj_library():
     }
 
 
-def dj_playback_view(playback, status):
+def dj_playback_view(playback, status, background=None):
     view = {"playback": None, "transport": {
         "playing": False, "current_index": None, "has_previous": False,
         "has_next": False, "seconds_elapsed": None, "seconds_remaining": None,
@@ -1565,10 +1627,43 @@ def dj_playback_view(playback, status):
         "entries": copy.deepcopy(playback["entries"]),
     }
     name = status.get("status")
+    run_order = playback["run_order"]
+    if _dj_playback_is_background(playback):
+        if name in (None, "unknown", "unreachable"):
+            return view
+        background = background if isinstance(background, dict) else {}
+        position = background.get("position", 0)
+        if (isinstance(position, bool) or not isinstance(position, int) or
+                not 0 <= position < len(run_order)):
+            position = 0
+        elapsed = background.get("elapsed")
+        remaining = background.get("remaining")
+        duration = background.get("duration")
+        started_at = background.get("started_at")
+        if (isinstance(elapsed, bool) or not isinstance(elapsed, (int, float))) and \
+                isinstance(started_at, (int, float)) and not isinstance(started_at, bool):
+            elapsed = max(0.0, time.monotonic() - started_at)
+        elif isinstance(elapsed, bool):
+            elapsed = None
+        if (isinstance(remaining, bool) or not isinstance(remaining, (int, float))) and \
+                isinstance(elapsed, (int, float)) and \
+                isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            remaining = max(0.0, duration - elapsed)
+        elif isinstance(remaining, bool):
+            remaining = None
+        transport = view["transport"]
+        transport.update(
+            playing=True,
+            current_index=run_order[position],
+            has_previous=bool(position > 0 or playback["repeat"]),
+            has_next=bool(position + 1 < len(run_order) or playback["repeat"]),
+            seconds_elapsed=elapsed,
+            seconds_remaining=remaining,
+        )
+        return view
     if status.get("playlist") != playback["fpp_playlist"] or name in (
             None, "idle", "unknown", "unreachable"):
         return view
-    run_order = playback["run_order"]
     entries = playback["entries"]
     fpp_index = status.get("playlist_index")
     if isinstance(fpp_index, bool) or not isinstance(fpp_index, int):
@@ -1592,12 +1687,13 @@ def dj_public_state():
     with dj_lock:
         active = dj_state["active"]
         playback = copy.deepcopy(dj_state["playback"])
+        background = copy.deepcopy(dj_runtime.get("background"))
         enter_error = dj_runtime["enter_error"] if active else None
     with lock:
         status = dict(latest)
         queue_count = len(queue)
         paused = flags["paused"]
-    view = dj_playback_view(playback, status)
+    view = dj_playback_view(playback, status, background)
     return {
         "ok": True,
         "dj_mode": active,
@@ -1835,8 +1931,20 @@ def enable_dj_mode():
                 raise
             dj_runtime.update(
                 enter_error=None, last_error=None,
-                playback_started_at=0.0, playback_missed_polls=0)
+                playback_started_at=0.0, playback_missed_polls=0, background=None)
         warning = None
+        if previous_pending and _dj_is_background_token(previous_pending):
+            try:
+                fpp_stop_background_media()
+            except Exception as exc:
+                warning = ("DJ Mode is active, but previous background audio could not be stopped. "
+                           "Try stopping playback again.")
+                print("DJ enter background stop error:", exc, flush=True)
+                with dj_lock:
+                    dj_runtime["enter_error"] = warning
+            else:
+                _dj_clear_pending_stop(previous_pending)
+                previous_pending = ""
         if busy or (previous_pending and not idle_playing):
             try:
                 stop_fpp_playlist()
@@ -1894,35 +2002,48 @@ def disable_dj_mode(clear_queue, revoke_sessions=False):
             else:
                 pending = dj_state["pending_stop"]
         stopped = False
+        stopped_background = False
         warning = None
         idle_playing = _dj_idle_lights_playing_locked()
         with lock:
             status_name = latest.get("status")
             current_playlist = latest.get("playlist")
-        playback_playing = bool(
-            playback and status_name not in ("idle", "unknown", "unreachable") and
-            current_playlist == playback["fpp_playlist"])
-        should_stop = playback_playing or (
-            _dj_latest_playback_busy() and was_active and not idle_playing)
-        if should_stop:
+        if pending and _dj_is_background_token(pending):
             try:
-                stop_fpp_playlist()
+                fpp_stop_background_media()
             except Exception as exc:
                 warning = ("DJ Mode ended, but FPP playback could not be stopped; "
                            "the kiosk will retry before resuming.")
                 print("DJ exit stop error:", exc, flush=True)
             else:
-                stopped = True
-        if stopped or not should_stop:
-            if pending and (stopped or not _dj_latest_playback_busy()):
-                fpp_delete_playlist(pending)
-                with dj_lock:
-                    if dj_state["pending_stop"] == pending:
-                        dj_state["pending_stop"] = ""
-                        try:
-                            _dj_save_locked()
-                        except DJError:
-                            pass
+                stopped_background = True
+                _dj_clear_pending_stop(pending)
+                pending = ""
+        else:
+            playback_playing = bool(
+                playback and status_name not in ("idle", "unknown", "unreachable") and
+                current_playlist == playback["fpp_playlist"])
+            should_stop = playback_playing or (
+                _dj_latest_playback_busy() and was_active and not idle_playing)
+            if should_stop:
+                try:
+                    stop_fpp_playlist()
+                except Exception as exc:
+                    warning = ("DJ Mode ended, but FPP playback could not be stopped; "
+                               "the kiosk will retry before resuming.")
+                    print("DJ exit stop error:", exc, flush=True)
+                else:
+                    stopped = True
+            if stopped or not should_stop:
+                if pending and (stopped or not _dj_latest_playback_busy()):
+                    fpp_delete_playlist(pending)
+                    with dj_lock:
+                        if dj_state["pending_stop"] == pending:
+                            dj_state["pending_stop"] = ""
+                            try:
+                                _dj_save_locked()
+                            except DJError:
+                                pass
         with lock:
             if clear_queue:
                 queue.clear()
@@ -1937,7 +2058,7 @@ def disable_dj_mode(clear_queue, revoke_sessions=False):
         with dj_lock:
             dj_runtime.update(
                 enter_error=None, last_error=None,
-                playback_started_at=0.0, playback_missed_polls=0)
+                playback_started_at=0.0, playback_missed_polls=0, background=None)
             playback_cleared = dj_state["playback"] is None
         if was_active and not playback_cleared:
             raise DJError("Could not update DJ Mode state.", 500)
@@ -1978,22 +2099,59 @@ def _dj_start_program_locked(kind, title, source_id, entries, start_index, repea
                 "type": "sequence", "enabled": 1, "playOnce": 0,
                 "sequenceName": entry["name"], "duration": 0,
             })
-    fpp_playlist = DJ_PLAYLIST_PREFIX + secrets.token_hex(6)
     with lock:
         idle_playlist = lights_config["idle_playlist"]
         idle_playing = bool(
             idle_playlist and
             latest.get("status") not in ("idle", "unknown", "unreachable") and
             latest.get("playlist") == idle_playlist)
-    try:
-        fpp_write_playlist(fpp_playlist, fpp_entries)
-        if idle_playing:
-            stop_fpp_playlist()
-        start_fpp_playlist(fpp_playlist, "repeat_playlist" if repeat else "normal")
-    except Exception as exc:
-        fpp_delete_playlist(fpp_playlist)
-        print("DJ playback start error:", exc, flush=True)
-        raise DJError("Could not start playback on FPP: %s" % exc, 502) from exc
+    with dj_lock:
+        previous_background = _dj_playback_is_background(dj_state["playback"])
+    background_mode = bool(
+        kind == "audio" and idle_playlist and
+        all(entry["type"] == "media" for entry in entries))
+    fpp_playlist = (
+        DJ_BACKGROUND_PREFIX if background_mode else DJ_PLAYLIST_PREFIX
+    ) + secrets.token_hex(6)
+    background_started = False
+    stopped_before_fallback = False
+    if background_mode:
+        idle_may_be_playing = idle_playing
+        try:
+            if not idle_playing:
+                if _dj_latest_playback_busy():
+                    stop_fpp_playlist()
+                start_fpp_playlist(idle_playlist, "repeat_playlist")
+                idle_may_be_playing = True
+            fpp_stop_background_media()
+            fpp_play_background_media(entries[run_order[0]]["name"])
+            background_started = True
+        except Exception as exc:
+            print("DJ background audio start error:", exc, flush=True)
+            background_mode = False
+            fpp_playlist = DJ_PLAYLIST_PREFIX + secrets.token_hex(6)
+            if idle_may_be_playing:
+                try:
+                    stop_fpp_playlist()
+                    stopped_before_fallback = True
+                except Exception as stop_exc:
+                    print("DJ background cleanup error:", stop_exc, flush=True)
+            try:
+                fpp_stop_background_media()
+            except Exception as stop_exc:
+                print("DJ background cleanup error:", stop_exc, flush=True)
+    if not background_started:
+        try:
+            if previous_background:
+                fpp_stop_background_media()
+            fpp_write_playlist(fpp_playlist, fpp_entries)
+            if idle_playing and not stopped_before_fallback:
+                stop_fpp_playlist()
+            start_fpp_playlist(fpp_playlist, "repeat_playlist" if repeat else "normal")
+        except Exception as exc:
+            fpp_delete_playlist(fpp_playlist)
+            print("DJ playback start error:", exc, flush=True)
+            raise DJError("Could not start playback on FPP: %s" % exc, 502) from exc
     with dj_lock:
         previous = copy.deepcopy(dj_state)
         old_playlist = previous["playback"]["fpp_playlist"] if previous["playback"] else ""
@@ -2009,21 +2167,47 @@ def _dj_start_program_locked(kind, title, source_id, entries, start_index, repea
             dj_state.clear()
             dj_state.update(previous)
             try:
-                stop_fpp_playlist()
+                if background_started:
+                    fpp_stop_background_media()
+                else:
+                    stop_fpp_playlist()
             except Exception:
                 pass
-            fpp_delete_playlist(fpp_playlist)
+            if not background_started:
+                fpp_delete_playlist(fpp_playlist)
             raise
-        dj_runtime.update(
-            enter_error=None, last_error=None,
-            playback_started_at=time.monotonic(), playback_missed_polls=0)
+        started_at = time.monotonic()
+        if background_started:
+            dj_runtime.update(
+                enter_error=None, last_error=None,
+                playback_started_at=started_at, playback_missed_polls=0,
+                background={
+                    "position": 0, "started_at": started_at,
+                    "media": entries[run_order[0]]["name"],
+                    "duration": None, "duration_retry_at": 0.0,
+                    "elapsed": 0.0, "remaining": None,
+                    "missed_polls": 0, "retry_at": 0.0,
+                })
+        else:
+            dj_runtime.update(
+                enter_error=None, last_error=None,
+                playback_started_at=started_at, playback_missed_polls=0,
+                background=None)
     with lock:
-        latest.update(
-            ok=True, status="playing", playlist=fpp_playlist, playlist_index=0,
-            seconds_elapsed=0, seconds_remaining=None, current_song=None,
-            current_sequence=None, queue_error=None,
-        )
-    if old_playlist and old_playlist != fpp_playlist:
+        if background_started:
+            latest.update(
+                ok=True, status="playing", playlist=idle_playlist, playlist_index=0,
+                seconds_elapsed=0, seconds_remaining=None, current_song=None,
+                current_sequence=None, queue_error=None,
+            )
+        else:
+            latest.update(
+                ok=True, status="playing", playlist=fpp_playlist, playlist_index=0,
+                seconds_elapsed=0, seconds_remaining=None, current_song=None,
+                current_sequence=None, queue_error=None,
+            )
+    if (old_playlist and old_playlist != fpp_playlist and
+            not _dj_is_background_token(old_playlist)):
         fpp_delete_playlist(old_playlist)
     return copy.deepcopy(playback)
 
@@ -2112,15 +2296,33 @@ def dj_stop_playback():
             playback = copy.deepcopy(dj_state["playback"])
         if playback is None:
             raise DJError("Nothing is playing.", 409)
+        background = _dj_playback_is_background(playback)
         try:
-            stop_fpp_playlist()
+            if background:
+                fpp_stop_background_media()
+            else:
+                stop_fpp_playlist()
         except Exception as exc:
             print("DJ stop error:", exc, flush=True)
             raise DJError("Could not reach FPP to stop playback.", 502) from exc
         with lock:
-            latest.update(status="idle", playlist=None, playlist_index=None,
-                          seconds_elapsed=None, seconds_remaining=None,
-                          current_song=None, current_sequence=None, queue_error=None)
+            if background:
+                idle_playlist = lights_config["idle_playlist"]
+                if idle_playlist:
+                    latest.update(
+                        ok=True, status="playing", playlist=idle_playlist,
+                        playlist_index=0, seconds_elapsed=None,
+                        seconds_remaining=None, current_song=None,
+                        current_sequence=None, queue_error=None)
+                else:
+                    latest.update(status="idle", playlist=None, playlist_index=None,
+                                  seconds_elapsed=None, seconds_remaining=None,
+                                  current_song=None, current_sequence=None,
+                                  queue_error=None)
+            else:
+                latest.update(status="idle", playlist=None, playlist_index=None,
+                              seconds_elapsed=None, seconds_remaining=None,
+                              current_song=None, current_sequence=None, queue_error=None)
         with dj_lock:
             if (dj_state["playback"] and
                     dj_state["playback"]["fpp_playlist"] == playback["fpp_playlist"]):
@@ -2129,8 +2331,10 @@ def dj_stop_playback():
                     _dj_save_locked()
                 except DJError:
                     pass
-            dj_runtime.update(playback_started_at=0.0, playback_missed_polls=0)
-        fpp_delete_playlist(playback["fpp_playlist"])
+            dj_runtime.update(
+                playback_started_at=0.0, playback_missed_polls=0, background=None)
+        if not background:
+            fpp_delete_playlist(playback["fpp_playlist"])
         return "Playback stopped"
 
 
@@ -2139,9 +2343,10 @@ def dj_skip(previous=False):
         _dj_require_active()
         with dj_lock:
             playback = copy.deepcopy(dj_state["playback"])
+            background = copy.deepcopy(dj_runtime.get("background"))
         with lock:
             status = dict(latest)
-        view = dj_playback_view(playback, status)
+        view = dj_playback_view(playback, status, background)
         if not playback or not view["transport"]["playing"]:
             raise DJError("Nothing is playing.", 409)
         current = view["transport"]["current_index"]
@@ -2273,6 +2478,172 @@ def _dj_clear_pending_stop(name=None):
             dj_state["pending_stop"] = previous
 
 
+def _dj_status_media_basename(value):
+    if not isinstance(value, str):
+        return ""
+    return value.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _dj_background_status_slot(status_json, media):
+    """Return (slot status entry, whether FPP exposes stream slot data)."""
+    slots = status_json.get("streamSlots") if isinstance(status_json, dict) else None
+    if not isinstance(slots, list):
+        return None, False
+    basename = os.path.basename(media)
+    for slot in slots:
+        if not isinstance(slot, dict) or slot.get("status") != "playing":
+            continue
+        if _dj_status_media_basename(slot.get("mediaFilename")) == basename:
+            return slot, True
+    return None, True
+
+
+def _dj_update_background_playback(playback, background, status_json, now):
+    """Track background audio playback and advance to the next track when it ends."""
+    if not isinstance(background, dict):
+        background = {}
+    run_order = playback["run_order"]
+    position = background.get("position", 0)
+    if (isinstance(position, bool) or not isinstance(position, int) or
+            not 0 <= position < len(run_order)):
+        position = 0
+        background = dict(background, position=0)
+    retry_at = background.get("retry_at") or 0.0
+    if now < retry_at:
+        return playback
+    media = playback["entries"][run_order[position]]["name"]
+    started_at = background.get("started_at")
+    if (isinstance(started_at, bool) or not isinstance(started_at, (int, float)) or
+            started_at <= 0):
+        started_at = now
+    duration = background.get("duration")
+    if (isinstance(duration, bool) or not isinstance(duration, (int, float)) or
+            duration <= 0):
+        duration = None
+    duration_retry_at = background.get("duration_retry_at") or 0.0
+    slot, has_slots = _dj_background_status_slot(status_json, media)
+    slot_elapsed = None
+    slot_remaining = None
+    slot_total = None
+    if slot is not None:
+        elapsed_value = to_float(slot.get("secondsElapsed"))
+        remaining_value = to_float(slot.get("secondsRemaining"))
+        total_value = to_float(slot.get("secondsTotal"))
+        if elapsed_value is not None and elapsed_value > 0:
+            slot_elapsed = elapsed_value
+        if remaining_value is not None and remaining_value > 0:
+            slot_remaining = remaining_value
+        if total_value is not None and total_value > 0:
+            slot_total = total_value
+        if duration is None:
+            if slot_total is not None:
+                duration = slot_total
+            elif slot_elapsed is not None and slot_remaining is not None:
+                duration = slot_elapsed + slot_remaining
+    if duration is None and now >= duration_retry_at:
+        try:
+            duration = fpp_media_duration(media)
+        except Exception as exc:
+            print("DJ media duration lookup error:", exc, flush=True)
+            duration_retry_at = now + DJ_BACKGROUND_DURATION_RETRY
+    elapsed = slot_elapsed if slot_elapsed is not None else max(0.0, now - started_at)
+    if duration is not None:
+        remaining = max(0.0, duration - elapsed)
+    else:
+        remaining = slot_remaining
+    missed_polls = background.get("missed_polls") or 0
+    if isinstance(missed_polls, bool) or not isinstance(missed_polls, int):
+        missed_polls = 0
+    ended = False
+    if duration is not None and elapsed >= duration + DJ_BACKGROUND_END_SLACK:
+        ended = True
+    elif has_slots:
+        if slot is not None:
+            missed_polls = 0
+        elif now - started_at >= DJ_PLAYBACK_START_GRACE:
+            missed_polls += 1
+            if missed_polls >= DJ_PLAYBACK_END_POLLS:
+                ended = True
+    if not ended:
+        updated = dict(background)
+        updated.update(
+            position=position, started_at=started_at, media=media,
+            duration=duration, duration_retry_at=duration_retry_at,
+            elapsed=elapsed, remaining=remaining, missed_polls=missed_polls,
+            retry_at=0.0)
+        with dj_lock:
+            if (dj_state["playback"] and
+                    dj_state["playback"]["fpp_playlist"] == playback["fpp_playlist"]):
+                dj_runtime["background"] = updated
+        return playback
+    if position + 1 < len(run_order):
+        next_position = position + 1
+    elif playback["repeat"]:
+        next_position = 0
+    else:
+        next_position = None
+    if next_position is None:
+        try:
+            fpp_stop_background_media()
+        except Exception as exc:
+            print("DJ background audio stop error:", exc, flush=True)
+            with dj_lock:
+                if (dj_state["playback"] and
+                        dj_state["playback"]["fpp_playlist"] == playback["fpp_playlist"]):
+                    dj_runtime["background"] = dict(
+                        background, position=position, started_at=started_at,
+                        media=media, duration=duration,
+                        duration_retry_at=duration_retry_at, elapsed=elapsed,
+                        remaining=0.0, missed_polls=0,
+                        retry_at=now + START_RETRY_SECONDS)
+            return playback
+        with dj_lock:
+            if (not dj_state["playback"] or
+                    dj_state["playback"]["fpp_playlist"] != playback["fpp_playlist"]):
+                return None
+            previous = copy.deepcopy(dj_state)
+            dj_state["playback"] = None
+            try:
+                _dj_save_locked()
+            except DJError:
+                dj_state.clear()
+                dj_state.update(previous)
+                dj_runtime["background"] = dict(
+                    background, retry_at=now + START_RETRY_SECONDS)
+                return playback
+            dj_runtime.update(
+                playback_started_at=0.0, playback_missed_polls=0, background=None)
+        return None
+    next_media = playback["entries"][run_order[next_position]]["name"]
+    try:
+        fpp_stop_background_media()
+        fpp_play_background_media(next_media)
+    except Exception as exc:
+        print("DJ background audio advance error:", exc, flush=True)
+        with dj_lock:
+            if (dj_state["playback"] and
+                    dj_state["playback"]["fpp_playlist"] == playback["fpp_playlist"]):
+                dj_runtime["background"] = dict(
+                    background, position=position, started_at=started_at,
+                    media=media, duration=duration,
+                    duration_retry_at=duration_retry_at, elapsed=elapsed,
+                    remaining=remaining, missed_polls=0,
+                    retry_at=now + START_RETRY_SECONDS)
+        return playback
+    with dj_lock:
+        if (not dj_state["playback"] or
+                dj_state["playback"]["fpp_playlist"] != playback["fpp_playlist"]):
+            return None
+        dj_runtime["background"] = {
+            "position": next_position, "started_at": now, "media": next_media,
+            "duration": None, "duration_retry_at": 0.0, "elapsed": 0.0,
+            "remaining": None, "missed_polls": 0, "retry_at": 0.0,
+        }
+        dj_runtime["playback_started_at"] = now
+        dj_runtime["playback_missed_polls"] = 0
+    return playback
+
+
 def worker():
     """Watch FPP. Start queued songs when idle, otherwise run the idle lights."""
     retry_after = 0.0
@@ -2321,10 +2692,23 @@ def worker():
             if dj_mode_active():
                 with dj_lock:
                     playback = copy.deepcopy(dj_state["playback"])
-                finished = _dj_clear_finished_playback(playback, name, playlist, now)
-                if finished:
-                    fpp_delete_playlist(finished)
-                    playback = None
+                    background = copy.deepcopy(dj_runtime.get("background"))
+                if playback is not None and _dj_playback_is_background(playback):
+                    playback = _dj_update_background_playback(playback, background, status, now)
+                    if playback is not None:
+                        if (idle_playlist and
+                                not _dj_idle_lights_playing_locked() and
+                                now >= idle_retry_after):
+                            attempted, started = start_idle_playlist()
+                            if attempted:
+                                idle_retry_after = now + (
+                                    3.0 if started else START_RETRY_SECONDS)
+                        continue
+                else:
+                    finished = _dj_clear_finished_playback(playback, name, playlist, now)
+                    if finished:
+                        fpp_delete_playlist(finished)
+                        playback = None
                 if playback is None:
                     # Keep the idle lights running in DJ Mode whenever no DJ
                     # playback is active. Any DJ sequence, show, or audio
@@ -2347,6 +2731,18 @@ def worker():
             with dj_lock:
                 pending_stop = dj_state["pending_stop"]
             if pending_stop:
+                if _dj_is_background_token(pending_stop):
+                    if now < idle_stop_retry_after:
+                        continue
+                    try:
+                        fpp_stop_background_media()
+                    except Exception as exc:
+                        print("DJ leftover audio stop error:", exc, flush=True)
+                        idle_stop_retry_after = now + START_RETRY_SECONDS
+                        continue
+                    _dj_clear_pending_stop(pending_stop)
+                    idle_stop_retry_after = now + POLL_SECONDS
+                    continue
                 if name == "idle" or (playlist and playlist != pending_stop):
                     fpp_delete_playlist(pending_stop)
                     _dj_clear_pending_stop(pending_stop)

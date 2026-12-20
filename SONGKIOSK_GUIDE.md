@@ -190,7 +190,7 @@ if [ -f /home/kiosk/songkiosk/playlist_config.json ]; then
 fi
 ```
 
-The server also creates `lights_config.json` on first start to remember the idle lights playlist selected from **Menu → Manage Lights**. The idle playlist loops only when FPP is idle and the song queue is empty; queued songs take priority, and the idle lights resume when the queue drains. Preserve this file during updates and ensure it is writable by the service account:
+The server also creates `lights_config.json` on first start to remember the idle lights playlist selected from **Menu → Manage Lights**. The idle playlist loops only when FPP is idle and the song queue is empty; queued songs take priority, and the idle lights resume when the queue drains. During DJ Mode the idle lights keep running when nothing else is playing, and they stay in sync with audio-only playlists started from the DJ **Audio** tab; light sequences and shows temporarily replace them. Preserve this file during updates and ensure it is writable by the service account:
 
 ```sh
 if [ -f /home/kiosk/songkiosk/lights_config.json ]; then
@@ -402,7 +402,7 @@ On the Pi's touchscreen, verify:
 ### DJ Mode from a laptop
 
 1. While the kiosk is running, open `http://<pi-ip>:8081/` on a laptop on the same LAN and enter the admin PIN. The PIN unlocks a 12-hour DJ session stored only in that browser tab/session.
-2. On the **Audio** tab, browse the FPP audio library, build and save playlists, or upload one or more audio files or a whole folder at once (MP3, M4A, AAC, FLAC, WAV, OGG, or OPUS). Unsupported files are skipped, existing filenames are rejected rather than overwritten, and successful uploads are added to the playlist builder. Play, skip, stop, and change FPP volume from the bottom transport bar.
+2. On the **Audio** tab, browse the FPP audio library, build and save playlists, or upload one or more audio files or a whole folder at once (MP3, M4A, AAC, FLAC, WAV, OGG, or OPUS). Unsupported files are skipped, existing filenames are rejected rather than overwritten, and successful uploads are added to the playlist builder. Play, skip, stop, and change FPP volume from the bottom transport bar. When an idle lights playlist is configured, audio-only playback runs as background audio while the idle lights keep playing; tracks still advance, repeat, and stop through the DJ transport controls, and the idle lights continue when the audio ends.
 3. On the **Lights** tab, play an FPP sequence immediately or build a saved show from sequences with repeat counts, then play it from the saved list. If a sequence has linked audio (the media filename in the sequence header, or an audio file with the same base name), FPP plays the lights and that audio together. Sequences without linked audio play lights only.
 4. Choose **Enable DJ Mode**. DJ controls are locked until DJ Mode is active; while it is active, the Pi touchscreen shows the Christmas-themed **Kiosk Disabled** overlay, the guest queue is paused, and kiosk request/admin mutations return HTTP 423.
 5. To end DJ Mode from the DJ page, choose **Exit DJ Mode** and pick **Resume guest queue** or **Clear guest queue**. To end it from the Pi touchscreen, tap **Kiosk Disabled**, enter the admin PIN, and make the same queue choice. Both paths stop DJ playback, revoke DJ sessions when exiting from the kiosk, and return the kiosk to normal operation. If the kiosk browser had not reached the normal screen yet, it returns to the startup PIN gate.
