@@ -401,10 +401,12 @@
           <input id="audioSearch" type="search" placeholder="Search by title or filename" autocomplete="off">
           <div id="audioLibrary" class="lib-list" aria-live="polite"></div>
           <div class="upload-block">
-            <label class="upload-label" for="uploadInput">Upload audio to FPP</label>
-            <input id="uploadInput" type="file"
+            <label class="upload-label" for="uploadInput">Upload audio files to FPP</label>
+            <input id="uploadInput" type="file" multiple
               accept=".mp3,.m4a,.aac,.flac,.wav,.ogg,.oga,.opus,audio/*">
-            <p class="muted small">MP3, M4A, AAC, FLAC, WAV, OGG or OPUS. Existing files are never overwritten.</p>
+            <label class="upload-label" for="uploadFolderInput">Upload a whole folder</label>
+            <input id="uploadFolderInput" type="file" webkitdirectory directory multiple>
+            <p class="muted small">Select one or more songs, or a folder. MP3, M4A, AAC, FLAC, WAV, OGG or OPUS only. Existing files are never overwritten.</p>
             <p id="uploadStatus" class="muted small" role="status" aria-live="polite"></p>
             <div id="uploadProgressWrap" class="progress" hidden><div id="uploadProgressBar" class="progress-bar"></div></div>
           </div>
@@ -1381,8 +1383,9 @@
     $('lightsTab').hidden = audioSelected;
   }
 
-  function uploadAudioFile(file) {
+  function uploadAudioFile(file, label) {
     return new Promise((resolve) => {
+      const shown = label || file.name;
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/dj/api/upload?filename=' + encodeURIComponent(file.name));
       xhr.setRequestHeader('X-DJ-Token', token);
@@ -1391,7 +1394,7 @@
         if (!event.lengthComputable) return;
         const percent = Math.round(event.loaded / event.total * 100);
         $('uploadProgressBar').style.width = percent + '%';
-        $('uploadStatus').textContent = 'Uploading ' + file.name + '\u2026 ' + percent + '%';
+        $('uploadStatus').textContent = 'Uploading ' + shown + '\u2026 ' + percent + '%';
       };
       xhr.onload = () => {
         let data = {};
@@ -1405,46 +1408,100 @@
     });
   }
 
-  async function handleUpload(file) {
-    if (!file || uploadBusy) return;
-    const allowed = ['.mp3', '.m4a', '.aac', '.flac', '.wav', '.ogg', '.oga', '.opus'];
-    const dot = file.name.lastIndexOf('.');
-    const extension = dot >= 0 ? file.name.slice(dot).toLowerCase() : '';
-    if (!allowed.includes(extension)) {
-      toast('Unsupported audio file type. Use MP3, M4A, AAC, FLAC, WAV, OGG or OPUS.', 'error');
+  async function handleUploads(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    if (uploadBusy) {
+      toast('An upload is already in progress.', 'warn');
       return;
     }
     if (!token) {
       authLost('Enter the admin PIN again.');
       return;
     }
+    const allowed = ['.mp3', '.m4a', '.aac', '.flac', '.wav', '.ogg', '.oga', '.opus'];
+    const accepted = [];
+    const skipped = [];
+    files.forEach((file) => {
+      const dot = file.name.lastIndexOf('.');
+      const extension = dot >= 0 ? file.name.slice(dot).toLowerCase() : '';
+      if (allowed.includes(extension)) accepted.push(file);
+      else skipped.push(file.name);
+    });
+    if (!accepted.length) {
+      const message = 'No supported audio files selected. Use MP3, M4A, AAC, FLAC, WAV, OGG or OPUS.';
+      $('uploadStatus').textContent = message;
+      toast(message, 'error');
+      return;
+    }
     uploadBusy = true;
-    $('uploadStatus').textContent = 'Uploading ' + file.name + '\u2026';
     $('uploadProgressWrap').hidden = false;
     $('uploadProgressBar').style.width = '0%';
+    const uploaded = [];
+    const failed = [];
     try {
-      const result = await uploadAudioFile(file);
-      if (result.status === 403 && result.data.locked) {
-        authLost(result.data.message);
-        return;
-      }
-      if (result.status >= 200 && result.status < 300 && result.data.ok) {
-        const filename = result.data.filename || file.name;
-        $('uploadStatus').textContent = 'Uploaded ' + filename;
-        toast(result.data.message || 'Upload complete', 'ok');
-        const loaded = await loadLibrary(false);
-        if (loaded) addTrackToBuilder(filename);
-      } else {
-        $('uploadStatus').textContent = result.data.message || 'Upload failed.';
-        toast(result.data.message || 'Upload failed.', 'error');
+      for (let index = 0; index < accepted.length; index++) {
+        const file = accepted[index];
+        const label = accepted.length > 1
+          ? (index + 1) + ' of ' + accepted.length + ': ' + file.name
+          : file.name;
+        $('uploadStatus').textContent = 'Uploading ' + label + '\u2026';
+        $('uploadProgressBar').style.width = '0%';
+        const result = await uploadAudioFile(file, label);
+        if (result.status === 403 && result.data.locked) {
+          authLost(result.data.message);
+          return;
+        }
+        if (result.status >= 200 && result.status < 300 && result.data.ok) {
+          uploaded.push(result.data.filename || file.name);
+        } else {
+          failed.push({
+            name: file.name,
+            message: result.data.message || 'Upload failed.',
+          });
+        }
       }
     } catch (e) {
-      $('uploadStatus').textContent = 'Upload failed.';
-      toast('Upload failed.', 'error');
+      failed.push({ name: 'Upload', message: 'Upload failed.' });
     } finally {
       uploadBusy = false;
       $('uploadProgressWrap').hidden = true;
     }
+    if (uploaded.length) {
+      const loaded = await loadLibrary(false);
+      if (loaded) {
+        let added = false;
+        uploaded.forEach((name) => {
+          if (!audioBuilder.tracks.includes(name)) {
+            audioBuilder.tracks.push(name);
+            added = true;
+          }
+        });
+        if (added) {
+          renderAudioBuilder();
+          renderAudioLibrary();
+        }
+      }
+    }
+    const parts = [];
+    if (uploaded.length) {
+      parts.push(uploaded.length === 1
+        ? 'Uploaded ' + uploaded[0]
+        : 'Uploaded ' + uploaded.length + ' files');
+    }
+    if (failed.length) {
+      const first = failed[0];
+      parts.push(failed.length + ' failed (' + first.name + ': ' + first.message +
+        (failed.length > 1 ? '; ' + (failed.length - 1) + ' more' : '') + ')');
+    }
+    if (skipped.length) {
+      parts.push(skipped.length + ' skipped (unsupported type)');
+    }
+    const summary = parts.join(' \u00b7 ');
+    $('uploadStatus').textContent = summary || 'Upload complete.';
+    const kind = failed.length ? (uploaded.length ? 'warn' : 'error')
+      : (skipped.length ? 'warn' : 'ok');
+    toast(summary || 'Upload complete.', kind);
   }
 
   async function refreshLibrary() {
@@ -1565,11 +1622,13 @@
   $('newShowBtn').addEventListener('click', resetShowBuilder);
   $('saveShowBtn').addEventListener('click', () => saveShow(false));
   $('savePlayShowBtn').addEventListener('click', () => saveShow(true));
-  $('uploadInput').addEventListener('change', () => {
-    const input = $('uploadInput');
-    const file = input.files && input.files[0];
-    input.value = '';
-    if (file) handleUpload(file);
+  ['uploadInput', 'uploadFolderInput'].forEach((id) => {
+    const input = $(id);
+    input.addEventListener('change', () => {
+      const files = input.files ? Array.from(input.files) : [];
+      input.value = '';
+      if (files.length) handleUploads(files);
+    });
   });
   $('modeBtn').addEventListener('click', () => {
     if (state.dj_mode) openExitModal();
