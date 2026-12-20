@@ -87,6 +87,8 @@ DJ_HTML_PATH = HERE / "dj.html"
 TIME_HELPER_PATH = "/usr/local/sbin/songkiosk_time_control.py"
 PIN_HASH_ITERATIONS = 300000
 DJ_PLAYLIST_PREFIX = "__songkiosk_dj_"
+DJ_PLAYBACK_START_GRACE = 4.0
+DJ_PLAYBACK_END_POLLS = 2
 DJ_AUDIO_EXTENSIONS = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".oga", ".opus"}
 DJ_VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".mpg", ".mpeg"}
 DJ_DATA_VERSION = 1
@@ -128,7 +130,10 @@ dj_state = {
     "playlists": [],
     "shows": [],
 }
-dj_runtime = {"enter_error": None, "last_error": None}
+dj_runtime = {
+    "enter_error": None, "last_error": None,
+    "playback_started_at": 0.0, "playback_missed_polls": 0,
+}
 fpp_power_operation = {
     "id": None, "action": None, "status": "idle", "message": "",
 }
@@ -875,7 +880,9 @@ def load_dj_data(path=None):
             raise ValueError("Invalid DJ configuration at %s: %s" % (path, exc)) from exc
     with dj_lock:
         dj_state = value
-        dj_runtime.update(enter_error=None, last_error=None)
+        dj_runtime.update(
+            enter_error=None, last_error=None,
+            playback_started_at=0.0, playback_missed_polls=0)
     return copy.deepcopy(value)
 
 
@@ -1707,7 +1714,16 @@ def dj_delete_show(payload):
 
 def _dj_latest_playback_busy():
     with lock:
-        return bool(latest.get("status") not in ("idle", "unknown"))
+        return bool(latest.get("status") not in ("idle", "unknown", "unreachable"))
+
+
+def _dj_idle_lights_playing_locked():
+    with lock:
+        idle_playlist = lights_config["idle_playlist"]
+        return bool(
+            idle_playlist and
+            latest.get("status") not in ("idle", "unknown", "unreachable") and
+            latest.get("playlist") == idle_playlist)
 
 
 def enable_dj_mode():
@@ -1717,7 +1733,8 @@ def enable_dj_mode():
                 return {"warning": None, "message": "DJ Mode is already active"}
             previous = copy.deepcopy(dj_state)
             previous_pending = dj_state["pending_stop"]
-            busy = _dj_latest_playback_busy()
+            idle_playing = _dj_idle_lights_playing_locked()
+            busy = _dj_latest_playback_busy() and not idle_playing
             dj_state["active"] = True
             dj_state["playback"] = None
             dj_state["pending_stop"] = ""
@@ -1727,9 +1744,11 @@ def enable_dj_mode():
                 dj_state.clear()
                 dj_state.update(previous)
                 raise
-            dj_runtime.update(enter_error=None, last_error=None)
+            dj_runtime.update(
+                enter_error=None, last_error=None,
+                playback_started_at=0.0, playback_missed_polls=0)
         warning = None
-        if busy or previous_pending:
+        if busy or (previous_pending and not idle_playing):
             try:
                 stop_fpp_playlist()
             except Exception as exc:
@@ -1750,6 +1769,10 @@ def enable_dj_mode():
                     latest.update(status="idle", playlist=None, playlist_index=None,
                                   seconds_elapsed=None, seconds_remaining=None,
                                   queue_error=None)
+        elif previous_pending:
+            # Idle lights are already playing; clean up an old DJ playlist
+            # without interrupting them.
+            fpp_delete_playlist(previous_pending)
         message = "DJ Mode enabled. The kiosk is disabled."
         if warning:
             message += " " + warning
@@ -1783,7 +1806,15 @@ def disable_dj_mode(clear_queue, revoke_sessions=False):
                 pending = dj_state["pending_stop"]
         stopped = False
         warning = None
-        should_stop = bool(playback) or (_dj_latest_playback_busy() and was_active)
+        idle_playing = _dj_idle_lights_playing_locked()
+        with lock:
+            status_name = latest.get("status")
+            current_playlist = latest.get("playlist")
+        playback_playing = bool(
+            playback and status_name not in ("idle", "unknown", "unreachable") and
+            current_playlist == playback["fpp_playlist"])
+        should_stop = playback_playing or (
+            _dj_latest_playback_busy() and was_active and not idle_playing)
         if should_stop:
             try:
                 stop_fpp_playlist()
@@ -1815,7 +1846,9 @@ def disable_dj_mode(clear_queue, revoke_sessions=False):
         if revoke_sessions:
             _dj_revoke_sessions_locked()
         with dj_lock:
-            dj_runtime.update(enter_error=None, last_error=None)
+            dj_runtime.update(
+                enter_error=None, last_error=None,
+                playback_started_at=0.0, playback_missed_polls=0)
             playback_cleared = dj_state["playback"] is None
         if was_active and not playback_cleared:
             raise DJError("Could not update DJ Mode state.", 500)
@@ -1851,8 +1884,16 @@ def _dj_start_program_locked(kind, title, source_id, entries, start_index, repea
                 "sequenceName": entry["name"], "duration": 0,
             })
     fpp_playlist = DJ_PLAYLIST_PREFIX + secrets.token_hex(6)
+    with lock:
+        idle_playlist = lights_config["idle_playlist"]
+        idle_playing = bool(
+            idle_playlist and
+            latest.get("status") not in ("idle", "unknown", "unreachable") and
+            latest.get("playlist") == idle_playlist)
     try:
         fpp_write_playlist(fpp_playlist, fpp_entries)
+        if idle_playing:
+            stop_fpp_playlist()
         start_fpp_playlist(fpp_playlist, "repeat_playlist" if repeat else "normal")
     except Exception as exc:
         fpp_delete_playlist(fpp_playlist)
@@ -1878,7 +1919,9 @@ def _dj_start_program_locked(kind, title, source_id, entries, start_index, repea
                 pass
             fpp_delete_playlist(fpp_playlist)
             raise
-        dj_runtime.update(enter_error=None, last_error=None)
+        dj_runtime.update(
+            enter_error=None, last_error=None,
+            playback_started_at=time.monotonic(), playback_missed_polls=0)
     with lock:
         latest.update(
             ok=True, status="playing", playlist=fpp_playlist, playlist_index=0,
@@ -1981,6 +2024,7 @@ def dj_stop_playback():
                     _dj_save_locked()
                 except DJError:
                     pass
+            dj_runtime.update(playback_started_at=0.0, playback_missed_polls=0)
         fpp_delete_playlist(playback["fpp_playlist"])
         return "Playback stopped"
 
@@ -2068,6 +2112,48 @@ def _dj_fpp_playlist_index(status, current):
     return None
 
 
+def _dj_clear_finished_playback(playback, status_name, playlist, now):
+    """Clear a DJ playback that FPP has stopped reporting as active.
+
+    A short grace period after starting avoids treating a lagging FPP status
+    poll as the end of a just-started sequence or playlist.
+    """
+    if playback is None:
+        return None
+    generated = playback["fpp_playlist"]
+    playing_ours = (
+        status_name not in ("idle", "unknown", "unreachable") and
+        playlist == generated)
+    with dj_lock:
+        if playing_ours:
+            dj_runtime["playback_missed_polls"] = 0
+            return None
+        if status_name in ("unknown", "unreachable"):
+            return None
+        started_at = dj_runtime.get("playback_started_at") or 0.0
+        if now - started_at < DJ_PLAYBACK_START_GRACE:
+            return None
+        missed = int(dj_runtime.get("playback_missed_polls") or 0) + 1
+        dj_runtime["playback_missed_polls"] = missed
+        if missed < DJ_PLAYBACK_END_POLLS:
+            return None
+        current = dj_state["playback"]
+        if current is None or current["fpp_playlist"] != generated:
+            dj_runtime["playback_missed_polls"] = 0
+            return None
+        previous = copy.deepcopy(dj_state)
+        dj_state["playback"] = None
+        try:
+            _dj_save_locked()
+        except DJError:
+            dj_state.clear()
+            dj_state.update(previous)
+            dj_runtime["playback_missed_polls"] = 0
+            return None
+        dj_runtime.update(playback_started_at=0.0, playback_missed_polls=0)
+        return generated
+
+
 def _dj_clear_pending_stop(name=None):
     with dj_lock:
         if name is not None and dj_state["pending_stop"] != name:
@@ -2128,6 +2214,30 @@ def worker():
             # Re-check inside the lock so entering DJ mode can never race an
             # automatic start that was already being decided by the worker.
             if dj_mode_active():
+                with dj_lock:
+                    playback = copy.deepcopy(dj_state["playback"])
+                finished = _dj_clear_finished_playback(playback, name, playlist, now)
+                if finished:
+                    fpp_delete_playlist(finished)
+                    playback = None
+                if playback is None:
+                    # Keep the idle lights running in DJ Mode whenever no DJ
+                    # playback is active. Any DJ sequence, show, or audio
+                    # playlist temporarily replaces them when started.
+                    if name == "idle":
+                        if idle_playlist and now >= idle_retry_after:
+                            attempted, started = start_idle_playlist()
+                            if attempted:
+                                idle_retry_after = now + (
+                                    3.0 if started else START_RETRY_SECONDS)
+                    elif retired and playlist == retired:
+                        try:
+                            stop_fpp_playlist()
+                        except Exception as exc:
+                            print("Idle lights stop error:", exc, flush=True)
+                            idle_stop_retry_after = now + START_RETRY_SECONDS
+                        else:
+                            clear_retired_idle_playlist(retired)
                 continue
             with dj_lock:
                 pending_stop = dj_state["pending_stop"]

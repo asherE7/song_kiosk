@@ -1199,6 +1199,10 @@ class DJModeTests(unittest.TestCase):
             kiosk.retired_idle_playlist = None
             kiosk.tokens.clear()
             kiosk.pin_state.update(fails=0, locked_until=0.0)
+        with kiosk.dj_lock:
+            kiosk.dj_runtime.update(
+                enter_error=None, last_error=None,
+                playback_started_at=0.0, playback_missed_polls=0)
         self.httpd = kiosk.KioskHTTPServer(("127.0.0.1", 0), kiosk.Handler)
         self.dj_httpd = kiosk.KioskHTTPServer(("127.0.0.1", 0), kiosk.DJHandler)
         self.thread = threading.Thread(
@@ -1514,6 +1518,133 @@ class DJModeTests(unittest.TestCase):
         start_queue.assert_not_called()
         start_idle.assert_not_called()
         stop_playlist.assert_not_called()
+
+    def test_enable_and_exit_keep_idle_lights_playing(self):
+        kiosk.apply_lights_config({"idle_playlist": "idle_show"})
+        with kiosk.lock:
+            kiosk.latest.update(status="playing", playlist="idle_show")
+        with patch.object(kiosk, "stop_fpp_playlist") as stop_playlist:
+            result = kiosk.enable_dj_mode()
+            self.assertIsNone(result["warning"])
+            self.assertTrue(kiosk.dj_mode_active())
+            stop_playlist.assert_not_called()
+            kiosk.disable_dj_mode(False)
+            self.assertFalse(kiosk.dj_mode_active())
+            stop_playlist.assert_not_called()
+
+    def test_enable_dj_mode_still_stops_guest_song(self):
+        kiosk.apply_lights_config({"idle_playlist": "idle_show"})
+        with kiosk.lock:
+            kiosk.latest.update(status="playing", playlist="song_1")
+        with patch.object(kiosk, "stop_fpp_playlist") as stop_playlist:
+            result = kiosk.enable_dj_mode()
+        self.assertIsNone(result["warning"])
+        stop_playlist.assert_called_once()
+        self.assertEqual(kiosk.latest["status"], "idle")
+        self.assertIsNone(kiosk.latest["playlist"])
+
+    def test_worker_starts_idle_lights_while_dj_mode_is_active(self):
+        kiosk.apply_lights_config({"idle_playlist": "idle_show"})
+        kiosk.enable_dj_mode()
+        with kiosk.lock:
+            kiosk.queue.append({"playlist": "song_1", "mode": "normal"})
+
+        class StopWorker(Exception):
+            pass
+
+        with patch.object(kiosk, "dj_cleanup_stale_playlists"), \
+             patch.object(kiosk, "fpp_request", return_value=json.dumps({
+                 "status_name": "idle", "current_playlist": {}, "volume": 50})), \
+             patch.object(kiosk, "start_next_queued_playlist") as start_queue, \
+             patch.object(kiosk, "start_idle_playlist", return_value=(True, True)) as start_idle, \
+             patch.object(kiosk, "stop_fpp_playlist") as stop_playlist, \
+             patch.object(kiosk.time, "sleep", side_effect=[None, None, StopWorker()]):
+            with self.assertRaises(StopWorker):
+                kiosk.worker()
+        start_queue.assert_not_called()
+        start_idle.assert_called_once()
+        stop_playlist.assert_not_called()
+
+    def test_worker_leaves_idle_lights_alone_during_dj_playback(self):
+        kiosk.apply_lights_config({"idle_playlist": "idle_show"})
+        with patch.object(kiosk, "fpp_sequence_names", return_value=["Carol.fseq"]):
+            kiosk.enable_dj_mode()
+            with patch.object(kiosk, "fpp_write_playlist"), \
+                 patch.object(kiosk, "start_fpp_playlist"), \
+                 patch.object(kiosk, "fpp_delete_playlist"):
+                kiosk.dj_play_sequence({"sequence": "Carol.fseq"})
+        generated = kiosk.dj_state["playback"]["fpp_playlist"]
+        with kiosk.lock:
+            kiosk.latest.update(status="playing", playlist=generated)
+
+        class StopWorker(Exception):
+            pass
+
+        with patch.object(kiosk, "dj_cleanup_stale_playlists"), \
+             patch.object(kiosk, "fpp_request", return_value=json.dumps({
+                 "status_name": "playing",
+                 "current_playlist": {"playlist": generated, "index": 0},
+                 "volume": 50,
+             })), \
+             patch.object(kiosk, "start_idle_playlist") as start_idle, \
+             patch.object(kiosk, "stop_fpp_playlist") as stop_playlist, \
+             patch.object(kiosk, "fpp_delete_playlist") as delete_playlist, \
+             patch.object(kiosk.time, "sleep", side_effect=[None, StopWorker()]):
+            with self.assertRaises(StopWorker):
+                kiosk.worker()
+        start_idle.assert_not_called()
+        stop_playlist.assert_not_called()
+        delete_playlist.assert_not_called()
+        self.assertEqual(kiosk.dj_state["playback"]["fpp_playlist"], generated)
+
+    def test_worker_restores_idle_lights_after_dj_sequence_ends(self):
+        kiosk.apply_lights_config({"idle_playlist": "idle_show"})
+        with patch.object(kiosk, "fpp_sequence_names", return_value=["Carol.fseq"]):
+            kiosk.enable_dj_mode()
+            with patch.object(kiosk, "fpp_write_playlist"), \
+                 patch.object(kiosk, "start_fpp_playlist"), \
+                 patch.object(kiosk, "fpp_delete_playlist"):
+                kiosk.dj_play_sequence({"sequence": "Carol.fseq"})
+        generated = kiosk.dj_state["playback"]["fpp_playlist"]
+        with kiosk.dj_lock:
+            kiosk.dj_runtime["playback_started_at"] = time.monotonic() - 10
+
+        class StopWorker(Exception):
+            pass
+
+        with patch.object(kiosk, "dj_cleanup_stale_playlists"), \
+             patch.object(kiosk, "fpp_request", return_value=json.dumps({
+                 "status_name": "idle", "current_playlist": {}, "volume": 50})), \
+             patch.object(kiosk, "start_next_queued_playlist") as start_queue, \
+             patch.object(kiosk, "start_idle_playlist", return_value=(True, True)) as start_idle, \
+             patch.object(kiosk, "fpp_delete_playlist") as delete_playlist, \
+             patch.object(kiosk.time, "sleep",
+                          side_effect=[None, None, None, StopWorker()]):
+            with self.assertRaises(StopWorker):
+                kiosk.worker()
+        delete_playlist.assert_called_once_with(generated)
+        start_idle.assert_called_once()
+        start_queue.assert_not_called()
+        self.assertIsNone(kiosk.dj_state["playback"])
+        self.assertIsNone(kiosk.load_dj_data()["playback"])
+
+    def test_dj_playback_stops_idle_lights_before_starting_sequence(self):
+        kiosk.apply_lights_config({"idle_playlist": "idle_show"})
+        with kiosk.lock:
+            kiosk.latest.update(status="playing", playlist="idle_show")
+        kiosk.enable_dj_mode()
+        order = []
+        with patch.object(kiosk, "fpp_sequence_names", return_value=["Carol.fseq"]), \
+             patch.object(kiosk, "fpp_write_playlist"), \
+             patch.object(kiosk, "stop_fpp_playlist",
+                          side_effect=lambda: order.append("stop")), \
+             patch.object(kiosk, "start_fpp_playlist",
+                          side_effect=lambda *args: order.append("start")), \
+             patch.object(kiosk, "fpp_delete_playlist"):
+            message = kiosk.dj_play_sequence({"sequence": "Carol.fseq"})
+        self.assertIn("Carol", message)
+        self.assertEqual(order, ["stop", "start"])
+        self.assertEqual(kiosk.dj_state["playback"]["kind"], "sequence")
 
     def test_exit_stop_failure_leaves_pending_stop_for_worker(self):
         with patch.object(kiosk, "fpp_audio_names", return_value=["a.mp3"]):
