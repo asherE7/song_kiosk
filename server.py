@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Song kiosk server: serves the touch page and manages FPP with a PIN-protected admin menu."""
+import base64
+import copy
 import datetime
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import os
 import re
 import secrets
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -16,6 +20,13 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return None
+
 
 # ----- EDIT THESE ------------------------------------------------------
 # Set FPP_URL in /etc/songkiosk.env (your FPP Pi's address, no trailing slash).
@@ -30,6 +41,13 @@ TUYA_SWITCH_CODE = os.environ.get("TUYA_SWITCH_CODE")
 ADMIN_PIN = os.environ.get("ADMIN_PIN")
 HOST = "127.0.0.1"                 # kiosk API is intended for this Pi only
 PORT = 8080                       # port this kiosk server listens on
+# The DJ web interface uses its own LAN listener. Set DJ_HOST=127.0.0.1 to
+# keep it local, or DJ_PORT=0 to disable it in check_config.
+DJ_HOST = os.environ.get("DJ_HOST", "0.0.0.0")
+DJ_PORT = _env_int("DJ_PORT", 8081)
+DJ_SESSION_SECONDS = 12 * 60 * 60  # how long a DJ PIN login stays valid
+DJ_MAX_AUDIO_MB = _env_int("DJ_MAX_AUDIO_MB", 200)
+DJ_MAX_AUDIO_BYTES = (DJ_MAX_AUDIO_MB or 0) * 1024 * 1024
 MAX_QUEUE = 8                     # most songs that can wait in the queue
 PIN_PROMPT_TIMEOUT_SECONDS = 30
 MAX_REQUEST_BYTES = 64 * 1024
@@ -64,8 +82,14 @@ PLAYLIST_CONFIG_PATH = HERE / "playlist_config.json"
 LIGHTS_CONFIG_PATH = HERE / "lights_config.json"
 SETTINGS_PATH = HERE / "settings.json"
 PIN_CONFIG_PATH = HERE / "admin_pin.json"
+DJ_DATA_PATH = HERE / "dj_data.json"
+DJ_HTML_PATH = HERE / "dj.html"
 TIME_HELPER_PATH = "/usr/local/sbin/songkiosk_time_control.py"
 PIN_HASH_ITERATIONS = 300000
+DJ_PLAYLIST_PREFIX = "__songkiosk_dj_"
+DJ_AUDIO_EXTENSIONS = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".oga", ".opus"}
+DJ_VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".mpg", ".mpeg"}
+DJ_DATA_VERSION = 1
 DEFAULT_SETTINGS = {
     "max_queue": MAX_QUEUE,
     "volume_min": VOLUME_MIN,
@@ -91,6 +115,20 @@ latest = {"ok": False, "status": "unknown", "playlist": None, "volume": None,
 tokens = {}          # unlock token -> (time it expires, scope)
 pin_state = {"fails": 0, "locked_until": 0.0}
 flags = {"paused": False}   # True while the queue is on hold
+
+# DJ mode. dj_state is persisted to dj_data.json; dj_control_lock serializes
+# all FPP start/stop operations between the kiosk worker and DJ commands.
+dj_lock = threading.RLock()
+dj_control_lock = threading.RLock()
+dj_state = {
+    "version": DJ_DATA_VERSION,
+    "active": False,
+    "pending_stop": "",
+    "playback": None,
+    "playlists": [],
+    "shows": [],
+}
+dj_runtime = {"enter_error": None, "last_error": None}
 fpp_power_operation = {
     "id": None, "action": None, "status": "idle", "message": "",
 }
@@ -419,8 +457,11 @@ def parse_fpp_playlist_names(response):
     return names
 
 
-def get_fpp_playlist_names():
-    return parse_fpp_playlist_names(fpp_request("/api/playlists"))
+def get_fpp_playlist_names(include_generated=False):
+    names = parse_fpp_playlist_names(fpp_request("/api/playlists"))
+    if include_generated:
+        return names
+    return [name for name in names if not name.startswith(DJ_PLAYLIST_PREFIX)]
 
 
 def check_config():
@@ -433,6 +474,14 @@ def check_config():
             raise SystemExit("Set ADMIN_PIN to a private six-digit value in /etc/songkiosk.env: %s" % exc)
     if not (0 <= VOLUME_MIN < VOLUME_MAX <= 100 and VOLUME_STEP > 0):
         raise SystemExit("Check VOLUME_MIN, VOLUME_MAX and VOLUME_STEP.")
+    if not isinstance(DJ_HOST, str) or not DJ_HOST.strip():
+        raise SystemExit("Set DJ_HOST to an address such as 0.0.0.0 or 127.0.0.1.")
+    if DJ_PORT != 0 and (isinstance(DJ_PORT, bool) or not isinstance(DJ_PORT, int) or
+                         not 1 <= DJ_PORT <= 65535 or DJ_PORT == PORT):
+        raise SystemExit("Set DJ_PORT to a free port between 1 and 65535 (not %d), or 0 to disable." % PORT)
+    if (isinstance(DJ_MAX_AUDIO_MB, bool) or not isinstance(DJ_MAX_AUDIO_MB, int) or
+            not 1 <= DJ_MAX_AUDIO_MB <= 2048):
+        raise SystemExit("Set DJ_MAX_AUDIO_MB to a whole number between 1 and 2048.")
 
 
 def to_int(value):
@@ -453,6 +502,398 @@ def fpp_opener():
 def fpp_request(path):
     with fpp_opener().open(FPP_URL + path, timeout=4) as resp:
         return resp.read().decode("utf-8", "replace")
+
+
+class FppAPIError(RuntimeError):
+    pass
+
+
+class DJError(RuntimeError):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def fpp_api_request(method, path, payload=None, timeout=8):
+    """Send a non-GET request to FPP and return its decoded JSON (or None)."""
+    body = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    elif method in ("POST", "PUT", "PATCH"):
+        body = b""
+    request = urllib.request.Request(
+        FPP_URL + path, data=body, headers=headers, method=method)
+    try:
+        with fpp_opener().open(request, timeout=timeout) as response:
+            text = response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            error_body = exc.read().decode("utf-8", "replace")
+            parsed = json.loads(error_body)
+            if isinstance(parsed, dict):
+                detail = parsed.get("Message") or parsed.get("message") or ""
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+        raise FppAPIError(
+            "FPP returned HTTP %d%s" % (exc.code, (": " + detail) if detail else "")
+        ) from exc
+    except (OSError, urllib.error.URLError, TimeoutError) as exc:
+        raise FppAPIError("Could not reach FPP") from exc
+    if not text.strip():
+        return None
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise FppAPIError("FPP returned invalid JSON") from exc
+    if isinstance(result, dict) and result.get("Status") == "Error":
+        raise FppAPIError(result.get("Message") or "FPP rejected the request")
+    return result
+
+
+def _fpp_extract_names(result):
+    if isinstance(result, dict):
+        for key in ("files", "media", "sequences", "items", "data", "results"):
+            if isinstance(result.get(key), list):
+                result = result[key]
+                break
+        else:
+            return []
+    if not isinstance(result, list):
+        raise ValueError("FPP returned an unexpected file list.")
+    names = []
+    seen = set()
+    for item in result:
+        if isinstance(item, str):
+            name = item
+        elif isinstance(item, dict):
+            name = next((item[key] for key in ("name", "Name", "file", "filename", "label")
+                         if isinstance(item.get(key), str)), None)
+        else:
+            name = None
+        if not isinstance(name, str) or not name.strip():
+            continue
+        name = name.strip()
+        if name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
+def fpp_playlist_names_raw():
+    return parse_fpp_playlist_names(fpp_request("/api/playlists"))
+
+
+def fpp_list_media():
+    result = json.loads(fpp_request("/api/media"))
+    return sorted((name for name in _fpp_extract_names(result)
+                   if "/" not in name and "\\" not in name), key=str.casefold)
+
+
+def fpp_audio_names():
+    return [name for name in fpp_list_media()
+            if os.path.splitext(name)[1].lower() in DJ_AUDIO_EXTENSIONS]
+
+
+def fpp_sequence_names():
+    result = json.loads(fpp_request("/api/sequence"))
+    names = []
+    for name in _fpp_extract_names(result):
+        if "/" in name or "\\" in name:
+            continue
+        if not name.lower().endswith((".fseq", ".eseq")):
+            name += ".fseq"
+        if name not in names:
+            names.append(name)
+    return sorted(names, key=str.casefold)
+
+
+def fpp_write_playlist(name, entries):
+    encoded = urllib.parse.quote(name, safe="")
+    payload = {
+        "name": name,
+        "version": 3,
+        "repeat": 0,
+        "loopCount": 0,
+        "desc": "Song Kiosk DJ generated playlist",
+        "mainPlaylist": entries,
+        "playlistInfo": {},
+    }
+    result = fpp_api_request("POST", "/api/playlist/" + encoded, payload)
+    if result is not None and not isinstance(result, dict):
+        raise FppAPIError("FPP returned an unexpected playlist response")
+
+
+def fpp_delete_playlist(name):
+    """Best-effort cleanup of a generated DJ playlist."""
+    if not isinstance(name, str) or not name.startswith(DJ_PLAYLIST_PREFIX):
+        return
+    try:
+        fpp_api_request("DELETE", "/api/playlist/" + urllib.parse.quote(name, safe=""))
+    except Exception as exc:
+        print("DJ playlist cleanup error:", exc, flush=True)
+
+
+def sanitize_audio_filename(raw_name):
+    if not isinstance(raw_name, str) or len(raw_name) > 300:
+        raise ValueError("Choose a valid audio filename.")
+    name = raw_name.strip().replace("\\", "/").rsplit("/", 1)[-1]
+    stem, extension = os.path.splitext(name)
+    extension = extension.lower()
+    if extension not in DJ_AUDIO_EXTENSIONS:
+        raise ValueError("Unsupported audio file type. Use MP3, M4A, AAC, FLAC, WAV, OGG or OPUS.")
+    clean = re.sub(r"[^A-Za-z0-9 ._()&'+-]", "_", stem)
+    clean = re.sub(r"\s+", " ", clean).strip(" .")[:160].rstrip(" .")
+    if not clean:
+        clean = "audio"
+    return clean + extension
+
+
+def fpp_upload_audio(file_path, filename):
+    """Stream a prepared audio file to FPP's music media directory."""
+    endpoint = urllib.parse.urlsplit(FPP_URL)
+    if endpoint.scheme not in ("http", "https") or not endpoint.hostname:
+        raise FppAPIError("FPP_URL is not a valid HTTP address")
+    path = endpoint.path.rstrip("/") + "/api/file/music/" + urllib.parse.quote(filename, safe="")
+    credentials = base64.b64encode(
+        (str(FPP_USERNAME or "") + ":" + str(FPP_PASSWORD or "")).encode("utf-8")
+    ).decode("ascii")
+    size = os.path.getsize(file_path)
+    connection_class = (
+        http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection)
+    connection = connection_class(endpoint.hostname, endpoint.port, timeout=120)
+    try:
+        connection.putrequest("POST", path)
+        connection.putheader("Authorization", "Basic " + credentials)
+        connection.putheader("Content-Type", "application/octet-stream")
+        connection.putheader("Content-Length", str(size))
+        connection.endheaders()
+        with open(file_path, "rb") as audio_file:
+            while True:
+                chunk = audio_file.read(64 * 1024)
+                if not chunk:
+                    break
+                connection.send(chunk)
+        response = connection.getresponse()
+        body = response.read().decode("utf-8", "replace")
+    except (OSError, http.client.HTTPException, TimeoutError) as exc:
+        raise FppAPIError("Could not upload the audio file to FPP") from exc
+    finally:
+        connection.close()
+    if response.status < 200 or response.status >= 300:
+        detail = ""
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, dict):
+                detail = parsed.get("error") or parsed.get("Message") or parsed.get("status") or ""
+                if str(detail).lower() == "ok":
+                    detail = ""
+        except (json.JSONDecodeError, TypeError):
+            pass
+        raise FppAPIError("FPP rejected the upload (HTTP %d%s)" % (
+            response.status, (": " + str(detail)) if detail else ""))
+    if body.strip():
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise FppAPIError("FPP returned an invalid upload response") from exc
+        if (not isinstance(parsed, dict) or
+                str(parsed.get("status", "")).lower() != "ok"):
+            raise FppAPIError("FPP did not accept the audio upload")
+
+
+def default_dj_state():
+    return {
+        "version": DJ_DATA_VERSION,
+        "active": False,
+        "pending_stop": "",
+        "playback": None,
+        "playlists": [],
+        "shows": [],
+    }
+
+
+def validate_dj_data(value):
+    if not isinstance(value, dict) or set(value) != {
+            "version", "active", "pending_stop", "playback", "playlists", "shows"}:
+        raise ValueError("Unexpected fields.")
+    if value["version"] != DJ_DATA_VERSION or isinstance(value["version"], bool):
+        raise ValueError("Unsupported version.")
+    if not isinstance(value["active"], bool):
+        raise ValueError("active must be true or false.")
+    pending_stop = value["pending_stop"]
+    if (not isinstance(pending_stop, str) or len(pending_stop) > 200 or
+            (pending_stop and not pending_stop.startswith(DJ_PLAYLIST_PREFIX))):
+        raise ValueError("pending_stop is invalid.")
+
+    def valid_name(name):
+        return (isinstance(name, str) and name == name.strip() and
+                1 <= len(name) <= 80 and not any(ord(char) < 32 for char in name))
+
+    if not isinstance(value["playlists"], list) or len(value["playlists"]) > 100:
+        raise ValueError("playlists must be a list.")
+    playlists = []
+    playlist_ids = set()
+    playlist_names = set()
+    for item in value["playlists"]:
+        if not isinstance(item, dict) or set(item) != {"id", "name", "tracks", "repeat"}:
+            raise ValueError("Each playlist must contain id, name, tracks and repeat.")
+        item_id = item["id"]
+        if not isinstance(item_id, str) or not re.fullmatch(r"[a-z0-9]{1,32}", item_id):
+            raise ValueError("Playlist id is invalid.")
+        if item_id in playlist_ids:
+            raise ValueError("Playlist ids must be unique.")
+        playlist_ids.add(item_id)
+        if not valid_name(item["name"]) or item["name"].casefold() in playlist_names:
+            raise ValueError("Playlist names must be unique and valid.")
+        playlist_names.add(item["name"].casefold())
+        tracks = item["tracks"]
+        if not isinstance(tracks, list) or not 0 <= len(tracks) <= 200:
+            raise ValueError("Playlist tracks must be a list.")
+        seen_tracks = set()
+        cleaned_tracks = []
+        for track in tracks:
+            if (not isinstance(track, str) or not track or len(track) > 255 or
+                    "/" in track or "\\" in track or track in seen_tracks):
+                raise ValueError("Playlist tracks are invalid.")
+            seen_tracks.add(track)
+            cleaned_tracks.append(track)
+        if not isinstance(item["repeat"], bool):
+            raise ValueError("Playlist repeat must be true or false.")
+        playlists.append({"id": item_id, "name": item["name"],
+                          "tracks": cleaned_tracks, "repeat": item["repeat"]})
+
+    if not isinstance(value["shows"], list) or len(value["shows"]) > 100:
+        raise ValueError("shows must be a list.")
+    shows = []
+    show_ids = set()
+    show_names = set()
+    for item in value["shows"]:
+        if not isinstance(item, dict) or set(item) != {"id", "name", "steps", "repeat"}:
+            raise ValueError("Each show must contain id, name, steps and repeat.")
+        item_id = item["id"]
+        if not isinstance(item_id, str) or not re.fullmatch(r"[a-z0-9]{1,32}", item_id):
+            raise ValueError("Show id is invalid.")
+        if item_id in show_ids:
+            raise ValueError("Show ids must be unique.")
+        show_ids.add(item_id)
+        if not valid_name(item["name"]) or item["name"].casefold() in show_names:
+            raise ValueError("Show names must be unique and valid.")
+        show_names.add(item["name"].casefold())
+        steps = item["steps"]
+        if not isinstance(steps, list) or not 0 <= len(steps) <= 100:
+            raise ValueError("Show steps must be a list.")
+        cleaned_steps = []
+        for step in steps:
+            if not isinstance(step, dict) or set(step) != {"sequence", "repeats"}:
+                raise ValueError("Show steps are invalid.")
+            sequence = step["sequence"]
+            repeats = step["repeats"]
+            if (not isinstance(sequence, str) or not sequence or len(sequence) > 255 or
+                    "/" in sequence or "\\" in sequence):
+                raise ValueError("Show sequence names are invalid.")
+            if isinstance(repeats, bool) or not isinstance(repeats, int) or not 1 <= repeats <= 20:
+                raise ValueError("Show step repeats must be between 1 and 20.")
+            cleaned_steps.append({"sequence": sequence, "repeats": repeats})
+        if not isinstance(item["repeat"], bool):
+            raise ValueError("Show repeat must be true or false.")
+        shows.append({"id": item_id, "name": item["name"],
+                      "steps": cleaned_steps, "repeat": item["repeat"]})
+
+    playback = value["playback"]
+    cleaned_playback = None
+    if playback is not None:
+        if not isinstance(playback, dict) or set(playback) != {
+                "kind", "source_id", "title", "fpp_playlist", "entries", "run_order", "repeat"}:
+            raise ValueError("Saved playback is invalid.")
+        if playback["kind"] not in ("audio", "show", "sequence"):
+            raise ValueError("Saved playback kind is invalid.")
+        source_id = playback["source_id"]
+        if source_id is not None and (not isinstance(source_id, str) or len(source_id) > 32):
+            raise ValueError("Saved playback source is invalid.")
+        if (not isinstance(playback["title"], str) or not playback["title"] or
+                len(playback["title"]) > 255):
+            raise ValueError("Saved playback title is invalid.")
+        fpp_playlist = playback["fpp_playlist"]
+        if (not isinstance(fpp_playlist, str) or len(fpp_playlist) > 200 or
+                not fpp_playlist.startswith(DJ_PLAYLIST_PREFIX)):
+            raise ValueError("Saved playback playlist is invalid.")
+        entries = playback["entries"]
+        if not isinstance(entries, list) or not 1 <= len(entries) <= 200:
+            raise ValueError("Saved playback entries are invalid.")
+        cleaned_entries = []
+        for entry in entries:
+            if (not isinstance(entry, dict) or set(entry) != {"type", "name", "label"} or
+                    entry["type"] not in ("media", "sequence") or
+                    not isinstance(entry["name"], str) or not entry["name"] or
+                    len(entry["name"]) > 255 or "/" in entry["name"] or "\\" in entry["name"] or
+                    not isinstance(entry["label"], str) or not entry["label"] or
+                    len(entry["label"]) > 255):
+                raise ValueError("Saved playback entries are invalid.")
+            cleaned_entries.append({"type": entry["type"], "name": entry["name"],
+                                    "label": entry["label"]})
+        run_order = playback["run_order"]
+        if (not isinstance(run_order, list) or not 1 <= len(run_order) <= len(cleaned_entries) or
+                any(isinstance(index, bool) or not isinstance(index, int) or
+                    index < 0 or index >= len(cleaned_entries) for index in run_order) or
+                len(set(run_order)) != len(run_order)):
+            raise ValueError("Saved playback order is invalid.")
+        if not isinstance(playback["repeat"], bool):
+            raise ValueError("Saved playback repeat must be true or false.")
+        cleaned_playback = {
+            "kind": playback["kind"], "source_id": source_id, "title": playback["title"],
+            "fpp_playlist": fpp_playlist, "entries": cleaned_entries,
+            "run_order": list(run_order), "repeat": playback["repeat"],
+        }
+
+    return {
+        "version": DJ_DATA_VERSION,
+        "active": value["active"],
+        "pending_stop": pending_stop,
+        "playback": cleaned_playback,
+        "playlists": playlists,
+        "shows": shows,
+    }
+
+
+def load_dj_data(path=None):
+    global dj_state
+    path = Path(path) if path is not None else Path(DJ_DATA_PATH)
+    try:
+        contents = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        value = default_dj_state()
+        _dj_write_file(value, path)
+    else:
+        try:
+            raw = json.loads(contents)
+            raw = dict(raw, version=raw.get("version", DJ_DATA_VERSION)) if isinstance(raw, dict) else raw
+            value = validate_dj_data(raw)
+        except (json.JSONDecodeError, ValueError, TypeError) as exc:
+            raise ValueError("Invalid DJ configuration at %s: %s" % (path, exc)) from exc
+    with dj_lock:
+        dj_state = value
+        dj_runtime.update(enter_error=None, last_error=None)
+    return copy.deepcopy(value)
+
+
+def _dj_write_file(value, path=None):
+    atomic_write_json(validate_dj_data(value), path if path is not None else DJ_DATA_PATH)
+
+
+def _dj_persist_locked():
+    _dj_write_file(dj_state)
+
+
+def _dj_save_locked():
+    """Persist dj_state; callers hold dj_lock."""
+    try:
+        _dj_persist_locked()
+    except OSError as exc:
+        print("DJ configuration save error:", exc, flush=True)
+        raise DJError("Could not save DJ settings on the kiosk Pi", 500) from exc
 
 
 class TuyaAPIError(RuntimeError):
@@ -950,11 +1391,703 @@ def clear_retired_idle_playlist(name):
             retired_idle_playlist = None
 
 
+# ----- DJ mode -----------------------------------------------------------------
+
+def strip_audio_extension(name):
+    return os.path.splitext(name)[0] or name
+
+
+def strip_sequence_extension(name):
+    base = os.path.basename(name)
+    for extension in (".fseq", ".eseq"):
+        if base.lower().endswith(extension):
+            return base[:-len(extension)]
+    return base
+
+
+def dj_mode_active():
+    with dj_lock:
+        return dj_state["active"]
+
+
+def _dj_require_active():
+    with dj_lock:
+        if not dj_state["active"]:
+            raise DJError("Enable DJ Mode before controlling playback.", 423)
+
+
+def _dj_fpp_call(function, message):
+    try:
+        return function()
+    except (OSError, ValueError, TimeoutError, FppAPIError, urllib.error.URLError) as exc:
+        print("DJ FPP error:", exc, flush=True)
+        raise DJError(message, 502) from exc
+
+
+def dj_library():
+    fpp_errors = []
+    try:
+        sequences = fpp_sequence_names()
+    except (OSError, ValueError, TimeoutError, FppAPIError, urllib.error.URLError) as exc:
+        print("DJ sequence list error:", exc, flush=True)
+        sequences = []
+        fpp_errors.append("Could not load sequences from FPP")
+    media = []
+    try:
+        media = fpp_list_media()
+    except (OSError, ValueError, TimeoutError, FppAPIError, urllib.error.URLError) as exc:
+        print("DJ media list error:", exc, flush=True)
+        media = []
+        fpp_errors.append("Could not load audio files from FPP")
+    audio = [name for name in media
+             if os.path.splitext(name)[1].lower() in DJ_AUDIO_EXTENSIONS]
+    with dj_lock:
+        playlists = copy.deepcopy(dj_state["playlists"])
+        shows = copy.deepcopy(dj_state["shows"])
+    return {
+        "sequences": [{"name": name, "label": strip_sequence_extension(name)}
+                      for name in sequences],
+        "audio": [{"name": name, "label": strip_audio_extension(name)} for name in audio],
+        "playlists": playlists,
+        "shows": shows,
+        "fpp_error": "; ".join(fpp_errors) if fpp_errors else None,
+    }
+
+
+def dj_playback_view(playback, status):
+    view = {"playback": None, "transport": {
+        "playing": False, "current_index": None, "has_previous": False,
+        "has_next": False, "seconds_elapsed": None, "seconds_remaining": None,
+    }}
+    if not playback:
+        return view
+    view["playback"] = {
+        "kind": playback["kind"],
+        "source_id": playback["source_id"],
+        "title": playback["title"],
+        "repeat": playback["repeat"],
+        "entries": copy.deepcopy(playback["entries"]),
+    }
+    name = status.get("status")
+    if status.get("playlist") != playback["fpp_playlist"] or name in (
+            None, "idle", "unknown", "unreachable"):
+        return view
+    run_order = playback["run_order"]
+    entries = playback["entries"]
+    fpp_index = status.get("playlist_index")
+    if isinstance(fpp_index, bool) or not isinstance(fpp_index, int):
+        fpp_index = 0
+    if fpp_index < 0 or fpp_index >= len(run_order):
+        fpp_index = 0
+    current_index = run_order[fpp_index]
+    transport = view["transport"]
+    transport.update(
+        playing=True,
+        current_index=current_index,
+        has_previous=bool(fpp_index > 0 or playback["repeat"]),
+        has_next=bool(fpp_index + 1 < len(run_order) or playback["repeat"]),
+        seconds_elapsed=status.get("seconds_elapsed"),
+        seconds_remaining=status.get("seconds_remaining"),
+    )
+    return view
+
+
+def dj_public_state():
+    with dj_lock:
+        active = dj_state["active"]
+        playback = copy.deepcopy(dj_state["playback"])
+        enter_error = dj_runtime["enter_error"] if active else None
+    with lock:
+        status = dict(latest)
+        queue_count = len(queue)
+        paused = flags["paused"]
+    view = dj_playback_view(playback, status)
+    return {
+        "ok": True,
+        "dj_mode": active,
+        "fpp_ok": bool(status.get("ok")),
+        "fpp_status": status.get("status") or "unknown",
+        "volume": status.get("volume"),
+        "volume_min": VOLUME_MIN,
+        "volume_max": VOLUME_MAX,
+        "volume_step": VOLUME_STEP,
+        "kiosk_queue_count": queue_count,
+        "kiosk_paused": paused,
+        "enter_error": enter_error,
+        "playback": view["playback"],
+        "transport": view["transport"],
+    }
+
+
+def _validate_dj_name(value):
+    if not isinstance(value, str):
+        raise DJError("Enter a name.", 400)
+    name = value.strip()
+    if not name or len(name) > 80 or any(ord(char) < 32 for char in name):
+        raise DJError("Names must be 1 to 80 characters.", 400)
+    return name
+
+
+def _dj_audio_existence(tracks):
+    try:
+        available = set(fpp_audio_names())
+    except (OSError, ValueError, TimeoutError, FppAPIError, urllib.error.URLError) as exc:
+        print("DJ audio validation error:", exc, flush=True)
+        raise DJError("Could not verify audio files with FPP.", 502) from exc
+    missing = [track for track in tracks if track not in available]
+    if missing:
+        raise DJError("No longer available on FPP: " + ", ".join(missing[:3]) +
+                      ("..." if len(missing) > 3 else ""), 400)
+
+
+def _dj_sequence_existence(sequences):
+    try:
+        available = set(fpp_sequence_names())
+    except (OSError, ValueError, TimeoutError, FppAPIError, urllib.error.URLError) as exc:
+        print("DJ sequence validation error:", exc, flush=True)
+        raise DJError("Could not verify sequences with FPP.", 502) from exc
+    missing = [sequence for sequence in sequences if sequence not in available]
+    if missing:
+        raise DJError("No longer available on FPP: " +
+                      ", ".join(strip_sequence_extension(name) for name in missing[:3]) +
+                      ("..." if len(missing) > 3 else ""), 400)
+
+
+def _dj_id(payload, kind):
+    item_id = payload.get("id")
+    if item_id in (None, ""):
+        return secrets.token_hex(6)
+    if not isinstance(item_id, str) or not re.fullmatch(r"[a-z0-9]{1,32}", item_id):
+        raise DJError("Invalid %s id." % kind, 400)
+    return item_id
+
+
+def _dj_check_duplicate_name(items, name, current_id):
+    if any(item["name"].casefold() == name.casefold() and item["id"] != current_id
+           for item in items):
+        raise DJError("A saved item already uses that name.", 409)
+
+
+def dj_save_playlist(payload):
+    item_id = _dj_id(payload, "playlist")
+    name = _validate_dj_name(payload.get("name"))
+    tracks = payload.get("tracks")
+    if not isinstance(tracks, list) or not 1 <= len(tracks) <= 200:
+        raise DJError("Add at least one track and keep the playlist under 200 tracks.", 400)
+    cleaned = []
+    for track in tracks:
+        if (not isinstance(track, str) or not track or len(track) > 255 or
+                "/" in track or "\\" in track):
+            raise DJError("One of the tracks is invalid.", 400)
+        if track in cleaned:
+            raise DJError("Each track can appear only once in a playlist.", 400)
+        cleaned.append(track)
+    repeat = payload.get("repeat", False)
+    if not isinstance(repeat, bool):
+        raise DJError("Repeat must be true or false.", 400)
+    _dj_audio_existence(cleaned)
+    with dj_lock:
+        existing = next((item for item in dj_state["playlists"]
+                         if item["id"] == item_id), None)
+        _dj_check_duplicate_name(dj_state["playlists"], name, item_id)
+        previous = copy.deepcopy(dj_state)
+        item = {"id": item_id, "name": name, "tracks": cleaned, "repeat": repeat}
+        if existing is None:
+            dj_state["playlists"].append(item)
+        else:
+            existing.update(item)
+        try:
+            _dj_save_locked()
+        except DJError:
+            dj_state.clear()
+            dj_state.update(previous)
+            raise
+        return copy.deepcopy(item)
+
+
+def dj_delete_playlist(payload):
+    item_id = payload.get("id")
+    if not isinstance(item_id, str):
+        raise DJError("Choose a playlist to delete.", 400)
+    with dj_playback_command_lock():
+        with dj_lock:
+            item = next((entry for entry in dj_state["playlists"]
+                         if entry["id"] == item_id), None)
+            if item is None:
+                raise DJError("That playlist no longer exists.", 404)
+            playback = dj_state["playback"]
+            if playback and playback.get("source_id") == item_id:
+                raise DJError("Stop this playlist before deleting it.", 409)
+            previous = copy.deepcopy(dj_state)
+            dj_state["playlists"].remove(item)
+            try:
+                _dj_save_locked()
+            except DJError:
+                dj_state.clear()
+                dj_state.update(previous)
+                raise
+            return copy.deepcopy(item)
+
+
+class dj_playback_command_lock:
+    """Context manager for DJ library edits that must not race playback."""
+
+    def __enter__(self):
+        dj_control_lock.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        dj_control_lock.release()
+        return False
+
+
+def dj_save_show(payload):
+    item_id = _dj_id(payload, "show")
+    name = _validate_dj_name(payload.get("name"))
+    raw_steps = payload.get("steps")
+    if not isinstance(raw_steps, list) or not 1 <= len(raw_steps) <= 100:
+        raise DJError("Add at least one sequence and keep the show under 100 steps.", 400)
+    steps = []
+    for raw_step in raw_steps:
+        if not isinstance(raw_step, dict):
+            raise DJError("Each show step needs a sequence and repeat count.", 400)
+        sequence = raw_step.get("sequence")
+        repeats = raw_step.get("repeats", 1)
+        if (not isinstance(sequence, str) or not sequence or len(sequence) > 255 or
+                "/" in sequence or "\\" in sequence):
+            raise DJError("Choose a valid sequence for each step.", 400)
+        if isinstance(repeats, bool) or not isinstance(repeats, int) or not 1 <= repeats <= 20:
+            raise DJError("Step repeat counts must be between 1 and 20.", 400)
+        steps.append({"sequence": sequence, "repeats": repeats})
+    repeat = payload.get("repeat", False)
+    if not isinstance(repeat, bool):
+        raise DJError("Repeat must be true or false.", 400)
+    _dj_sequence_existence([step["sequence"] for step in steps])
+    with dj_lock:
+        existing = next((item for item in dj_state["shows"] if item["id"] == item_id), None)
+        _dj_check_duplicate_name(dj_state["shows"], name, item_id)
+        previous = copy.deepcopy(dj_state)
+        item = {"id": item_id, "name": name, "steps": steps, "repeat": repeat}
+        if existing is None:
+            dj_state["shows"].append(item)
+        else:
+            existing.update(item)
+        try:
+            _dj_save_locked()
+        except DJError:
+            dj_state.clear()
+            dj_state.update(previous)
+            raise
+        return copy.deepcopy(item)
+
+
+def dj_delete_show(payload):
+    item_id = payload.get("id")
+    if not isinstance(item_id, str):
+        raise DJError("Choose a show to delete.", 400)
+    with dj_control_lock:
+        with dj_lock:
+            item = next((entry for entry in dj_state["shows"]
+                         if entry["id"] == item_id), None)
+            if item is None:
+                raise DJError("That show no longer exists.", 404)
+            playback = dj_state["playback"]
+            if playback and playback.get("source_id") == item_id:
+                raise DJError("Stop this show before deleting it.", 409)
+            previous = copy.deepcopy(dj_state)
+            dj_state["shows"].remove(item)
+            try:
+                _dj_save_locked()
+            except DJError:
+                dj_state.clear()
+                dj_state.update(previous)
+                raise
+            return copy.deepcopy(item)
+
+
+def _dj_latest_playback_busy():
+    with lock:
+        return bool(latest.get("status") not in ("idle", "unknown"))
+
+
+def enable_dj_mode():
+    with dj_control_lock:
+        with dj_lock:
+            if dj_state["active"]:
+                return {"warning": None, "message": "DJ Mode is already active"}
+            previous = copy.deepcopy(dj_state)
+            previous_pending = dj_state["pending_stop"]
+            busy = _dj_latest_playback_busy()
+            dj_state["active"] = True
+            dj_state["playback"] = None
+            dj_state["pending_stop"] = ""
+            try:
+                _dj_save_locked()
+            except DJError:
+                dj_state.clear()
+                dj_state.update(previous)
+                raise
+            dj_runtime.update(enter_error=None, last_error=None)
+        warning = None
+        if busy or previous_pending:
+            try:
+                stop_fpp_playlist()
+            except Exception as exc:
+                warning = "DJ Mode is active, but the previous FPP playback could not be stopped. Try starting something or stop again."
+                print("DJ enter stop error:", exc, flush=True)
+                with dj_lock:
+                    dj_runtime["enter_error"] = warning
+                    if previous_pending:
+                        dj_state["pending_stop"] = previous_pending
+                        try:
+                            _dj_save_locked()
+                        except DJError:
+                            pass
+            else:
+                if previous_pending:
+                    fpp_delete_playlist(previous_pending)
+                with lock:
+                    latest.update(status="idle", playlist=None, playlist_index=None,
+                                  seconds_elapsed=None, seconds_remaining=None,
+                                  queue_error=None)
+        message = "DJ Mode enabled. The kiosk is disabled."
+        if warning:
+            message += " " + warning
+        return {"warning": warning, "message": message}
+
+
+def _dj_revoke_sessions_locked():
+    with lock:
+        for token in [token for token, (_, scope) in tokens.items() if scope == "dj"]:
+            del tokens[token]
+
+
+def disable_dj_mode(clear_queue, revoke_sessions=False):
+    with dj_control_lock:
+        with dj_lock:
+            previous = copy.deepcopy(dj_state)
+            was_active = dj_state["active"]
+            playback = copy.deepcopy(dj_state["playback"])
+            pending = playback["fpp_playlist"] if playback else dj_state["pending_stop"]
+            if was_active:
+                dj_state["active"] = False
+                dj_state["playback"] = None
+                dj_state["pending_stop"] = pending
+                try:
+                    _dj_save_locked()
+                except DJError:
+                    dj_state.clear()
+                    dj_state.update(previous)
+                    raise
+            else:
+                pending = dj_state["pending_stop"]
+        stopped = False
+        warning = None
+        should_stop = bool(playback) or (_dj_latest_playback_busy() and was_active)
+        if should_stop:
+            try:
+                stop_fpp_playlist()
+            except Exception as exc:
+                warning = ("DJ Mode ended, but FPP playback could not be stopped; "
+                           "the kiosk will retry before resuming.")
+                print("DJ exit stop error:", exc, flush=True)
+            else:
+                stopped = True
+        if stopped or not should_stop:
+            if pending and (stopped or not _dj_latest_playback_busy()):
+                fpp_delete_playlist(pending)
+                with dj_lock:
+                    if dj_state["pending_stop"] == pending:
+                        dj_state["pending_stop"] = ""
+                        try:
+                            _dj_save_locked()
+                        except DJError:
+                            pass
+        with lock:
+            if clear_queue:
+                queue.clear()
+                latest["queue_error"] = None
+            flags["paused"] = False
+            if stopped:
+                latest.update(status="idle", playlist=None, playlist_index=None,
+                              seconds_elapsed=None, seconds_remaining=None,
+                              queue_error=None)
+        if revoke_sessions:
+            _dj_revoke_sessions_locked()
+        with dj_lock:
+            dj_runtime.update(enter_error=None, last_error=None)
+            playback_cleared = dj_state["playback"] is None
+        if was_active and not playback_cleared:
+            raise DJError("Could not update DJ Mode state.", 500)
+        message = "DJ Mode disabled. The kiosk is re-enabled."
+        if warning:
+            message += " " + warning
+        return {"warning": warning, "message": message}
+
+
+def _dj_start_program_locked(kind, title, source_id, entries, start_index, repeat):
+    _dj_require_active()
+    if not entries:
+        raise DJError("Nothing is available to play.", 400)
+    if (isinstance(start_index, bool) or not isinstance(start_index, int) or
+            not 0 <= start_index < len(entries)):
+        raise DJError("Choose a valid starting item.", 400)
+    count = len(entries)
+    if repeat:
+        run_order = list(range(start_index, count)) + list(range(0, start_index))
+    else:
+        run_order = list(range(start_index, count))
+    fpp_entries = []
+    for index in run_order:
+        entry = entries[index]
+        if entry["type"] == "media":
+            fpp_entries.append({
+                "type": "media", "enabled": 1, "playOnce": 0,
+                "mediaName": entry["name"], "duration": 0,
+            })
+        else:
+            fpp_entries.append({
+                "type": "sequence", "enabled": 1, "playOnce": 0,
+                "sequenceName": entry["name"], "duration": 0,
+            })
+    fpp_playlist = DJ_PLAYLIST_PREFIX + secrets.token_hex(6)
+    try:
+        fpp_write_playlist(fpp_playlist, fpp_entries)
+        start_fpp_playlist(fpp_playlist, "repeat_playlist" if repeat else "normal")
+    except Exception as exc:
+        fpp_delete_playlist(fpp_playlist)
+        print("DJ playback start error:", exc, flush=True)
+        raise DJError("Could not start playback on FPP: %s" % exc, 502) from exc
+    with dj_lock:
+        previous = copy.deepcopy(dj_state)
+        old_playlist = previous["playback"]["fpp_playlist"] if previous["playback"] else ""
+        playback = {
+            "kind": kind, "source_id": source_id, "title": title,
+            "fpp_playlist": fpp_playlist, "entries": copy.deepcopy(entries),
+            "run_order": run_order, "repeat": repeat,
+        }
+        dj_state["playback"] = playback
+        try:
+            _dj_save_locked()
+        except DJError:
+            dj_state.clear()
+            dj_state.update(previous)
+            try:
+                stop_fpp_playlist()
+            except Exception:
+                pass
+            fpp_delete_playlist(fpp_playlist)
+            raise
+        dj_runtime.update(enter_error=None, last_error=None)
+    with lock:
+        latest.update(
+            ok=True, status="playing", playlist=fpp_playlist, playlist_index=0,
+            seconds_elapsed=0, seconds_remaining=None, current_song=None,
+            current_sequence=None, queue_error=None,
+        )
+    if old_playlist and old_playlist != fpp_playlist:
+        fpp_delete_playlist(old_playlist)
+    return copy.deepcopy(playback)
+
+
+def dj_play_audio(payload):
+    item_id = payload.get("id")
+    start_index = payload.get("start_index", 0)
+    if not isinstance(item_id, str):
+        raise DJError("Choose a playlist to play.", 400)
+    if isinstance(start_index, bool) or not isinstance(start_index, int) or start_index < 0:
+        raise DJError("Choose a valid starting track.", 400)
+    with dj_control_lock:
+        _dj_require_active()
+        with dj_lock:
+            playlist = next((item for item in dj_state["playlists"]
+                             if item["id"] == item_id), None)
+        if playlist is None:
+            raise DJError("That playlist no longer exists.", 404)
+        tracks = list(playlist["tracks"])
+        if not tracks:
+            raise DJError("Add tracks before playing this playlist.", 400)
+        if start_index >= len(tracks):
+            raise DJError("Choose a valid starting track.", 400)
+        _dj_audio_existence(tracks)
+        entries = [{"type": "media", "name": track,
+                    "label": strip_audio_extension(track)} for track in tracks]
+        _dj_start_program_locked(
+            "audio", playlist["name"], playlist["id"], entries, start_index,
+            bool(playlist["repeat"]))
+        return "Playing playlist: " + playlist["name"]
+
+
+def dj_play_show(payload):
+    item_id = payload.get("id")
+    if not isinstance(item_id, str):
+        raise DJError("Choose a show to play.", 400)
+    with dj_control_lock:
+        _dj_require_active()
+        with dj_lock:
+            show = next((item for item in dj_state["shows"] if item["id"] == item_id), None)
+        if show is None:
+            raise DJError("That show no longer exists.", 404)
+        if not show["steps"]:
+            raise DJError("Add sequences before playing this show.", 400)
+        _dj_sequence_existence([step["sequence"] for step in show["steps"]])
+        entries = []
+        for step in show["steps"]:
+            for _ in range(step["repeats"]):
+                entries.append({
+                    "type": "sequence", "name": step["sequence"],
+                    "label": strip_sequence_extension(step["sequence"]),
+                })
+        _dj_start_program_locked(
+            "show", show["name"], show["id"], entries, 0, bool(show["repeat"]))
+        return "Playing show: " + show["name"]
+
+
+def dj_play_sequence(payload):
+    sequence = payload.get("sequence")
+    if (not isinstance(sequence, str) or not sequence or len(sequence) > 255 or
+            "/" in sequence or "\\" in sequence):
+        raise DJError("Choose a valid sequence.", 400)
+    with dj_control_lock:
+        _dj_require_active()
+        _dj_sequence_existence([sequence])
+        entries = [{"type": "sequence", "name": sequence,
+                    "label": strip_sequence_extension(sequence)}]
+        _dj_start_program_locked("sequence", entries[0]["label"], None, entries, 0, False)
+        return "Playing sequence: " + entries[0]["label"]
+
+
+def dj_stop_playback():
+    with dj_control_lock:
+        _dj_require_active()
+        with dj_lock:
+            playback = copy.deepcopy(dj_state["playback"])
+        if playback is None:
+            raise DJError("Nothing is playing.", 409)
+        try:
+            stop_fpp_playlist()
+        except Exception as exc:
+            print("DJ stop error:", exc, flush=True)
+            raise DJError("Could not reach FPP to stop playback.", 502) from exc
+        with lock:
+            latest.update(status="idle", playlist=None, playlist_index=None,
+                          seconds_elapsed=None, seconds_remaining=None,
+                          current_song=None, current_sequence=None, queue_error=None)
+        with dj_lock:
+            if (dj_state["playback"] and
+                    dj_state["playback"]["fpp_playlist"] == playback["fpp_playlist"]):
+                dj_state["playback"] = None
+                try:
+                    _dj_save_locked()
+                except DJError:
+                    pass
+        fpp_delete_playlist(playback["fpp_playlist"])
+        return "Playback stopped"
+
+
+def dj_skip(previous=False):
+    with dj_control_lock:
+        _dj_require_active()
+        with dj_lock:
+            playback = copy.deepcopy(dj_state["playback"])
+        with lock:
+            status = dict(latest)
+        view = dj_playback_view(playback, status)
+        if not playback or not view["transport"]["playing"]:
+            raise DJError("Nothing is playing.", 409)
+        current = view["transport"]["current_index"]
+        run_order = playback["run_order"]
+        position = run_order.index(current) if current in run_order else 0
+        if previous:
+            if position > 0:
+                target_position = position - 1
+            elif playback["repeat"]:
+                target_position = len(run_order) - 1
+            else:
+                raise DJError("Already at the first item.", 409)
+        else:
+            if position + 1 < len(run_order):
+                target_position = position + 1
+            elif playback["repeat"]:
+                target_position = 0
+            else:
+                raise DJError("Already at the last item.", 409)
+        target_logical = run_order[target_position]
+        _dj_start_program_locked(
+            playback["kind"], playback["title"], playback["source_id"],
+            playback["entries"], target_logical, playback["repeat"])
+        label = playback["entries"][target_logical]["label"]
+        return ("Previous: " if previous else "Next: ") + label
+
+
+def dj_set_volume(volume):
+    if isinstance(volume, bool) or not isinstance(volume, (int, float)):
+        raise DJError("Enter a valid volume.", 400)
+    with dj_control_lock:
+        _dj_require_active()
+        vol = max(VOLUME_MIN, min(VOLUME_MAX, int(round(volume))))
+        try:
+            set_fpp_volume(vol)
+        except Exception as exc:
+            print("DJ volume error:", exc, flush=True)
+            raise DJError("Could not reach FPP to change the volume.", 502) from exc
+        return vol
+
+
+def dj_cleanup_stale_playlists():
+    """Delete orphaned generated playlists, keeping the active DJ playback."""
+    with dj_control_lock:
+        with dj_lock:
+            playback = dj_state["playback"] if dj_state["active"] else None
+            keep = playback["fpp_playlist"] if playback else None
+        try:
+            names = fpp_playlist_names_raw()
+        except Exception as exc:
+            print("DJ playlist sweep skipped:", exc, flush=True)
+            return
+        for name in names:
+            if name.startswith(DJ_PLAYLIST_PREFIX) and name != keep:
+                fpp_delete_playlist(name)
+
+
+def to_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _dj_fpp_playlist_index(status, current):
+    for source in (current, status):
+        if not isinstance(source, dict):
+            continue
+        for key in ("index", "playlist_index", "current_index"):
+            index = to_int(source.get(key))
+            if index is not None:
+                return index
+    return None
+
+
+def _dj_clear_pending_stop(name=None):
+    with dj_lock:
+        if name is not None and dj_state["pending_stop"] != name:
+            return
+        if not dj_state["pending_stop"]:
+            return
+        previous = dj_state["pending_stop"]
+        dj_state["pending_stop"] = ""
+        try:
+            _dj_save_locked()
+        except DJError:
+            dj_state["pending_stop"] = previous
+
+
 def worker():
     """Watch FPP. Start queued songs when idle, otherwise run the idle lights."""
     retry_after = 0.0
     idle_retry_after = 0.0
     idle_stop_retry_after = 0.0
+    dj_cleanup_stale_playlists()
     while True:
         time.sleep(POLL_SECONDS)
         try:
@@ -963,8 +2096,17 @@ def worker():
             current = status.get("current_playlist") or {}
             playlist = current.get("playlist") or None
             vol = to_int(status.get("volume"))
+            song = status.get("current_song")
+            sequence = status.get("current_sequence")
             with lock:
-                latest.update(ok=True, status=name, playlist=playlist)
+                latest.update(
+                    ok=True, status=name, playlist=playlist,
+                    playlist_index=_dj_fpp_playlist_index(status, current),
+                    seconds_elapsed=to_float(status.get("seconds_elapsed")),
+                    seconds_remaining=to_float(status.get("seconds_remaining")),
+                    current_song=song if isinstance(song, str) else None,
+                    current_sequence=sequence if isinstance(sequence, str) else None,
+                )
                 if vol is not None:
                     latest["volume"] = vol
                 idle_playlist = lights_config["idle_playlist"]
@@ -973,54 +2115,85 @@ def worker():
                 retired = retired_idle_playlist
         except Exception as exc:
             with lock:
-                latest.update(ok=False, status="unreachable", playlist=None)
+                latest.update(ok=False, status="unreachable", playlist=None,
+                              playlist_index=None, seconds_elapsed=None,
+                              seconds_remaining=None, current_song=None,
+                              current_sequence=None)
             print("FPP status error:", exc, flush=True)
             continue
 
         now = time.monotonic()
-        if name != "idle":
-            if playlist and playlist == retired:
-                try:
-                    stop_fpp_playlist()
-                except Exception as exc:
-                    print("Idle lights stop error:", exc, flush=True)
-                    idle_stop_retry_after = now + START_RETRY_SECONDS
-                else:
-                    clear_retired_idle_playlist(retired)
-            elif (idle_playlist and playlist == idle_playlist and has_queue and
-                  not paused and now >= idle_stop_retry_after):
-                # A guest song is waiting; free FPP so the queue can start.
-                try:
-                    stop_fpp_playlist()
-                except Exception as exc:
-                    print("Idle lights stop error:", exc, flush=True)
-                    idle_stop_retry_after = now + START_RETRY_SECONDS
-                else:
-                    idle_stop_retry_after = now + POLL_SECONDS
-            continue
-
-        if paused:
-            continue
-        if has_queue:
-            if now < retry_after:
+        sleep_for = 0.0
+        with dj_control_lock:
+            # Re-check inside the lock so entering DJ mode can never race an
+            # automatic start that was already being decided by the worker.
+            if dj_mode_active():
                 continue
-            attempted, started = start_next_queued_playlist()
-            if attempted:
-                retry_after = 0.0 if started else now + START_RETRY_SECONDS
-            if started:
-                time.sleep(3)  # give FPP time to switch from idle to playing
-            continue
-        if idle_playlist and now >= idle_retry_after:
-            attempted, started = start_idle_playlist()
-            if attempted:
-                idle_retry_after = 0.0 if started else now + START_RETRY_SECONDS
-            if started:
-                time.sleep(3)  # give FPP time to switch from idle to playing
+            with dj_lock:
+                pending_stop = dj_state["pending_stop"]
+            if pending_stop:
+                if name == "idle" or (playlist and playlist != pending_stop):
+                    fpp_delete_playlist(pending_stop)
+                    _dj_clear_pending_stop(pending_stop)
+                    pending_stop = ""
+                elif playlist == pending_stop:
+                    if now < idle_stop_retry_after:
+                        continue
+                    try:
+                        stop_fpp_playlist()
+                    except Exception as exc:
+                        print("DJ leftover stop error:", exc, flush=True)
+                        idle_stop_retry_after = now + START_RETRY_SECONDS
+                        continue
+                    fpp_delete_playlist(pending_stop)
+                    _dj_clear_pending_stop(pending_stop)
+                    idle_stop_retry_after = now + POLL_SECONDS
+                    continue
+
+            if name != "idle":
+                if playlist and playlist == retired:
+                    try:
+                        stop_fpp_playlist()
+                    except Exception as exc:
+                        print("Idle lights stop error:", exc, flush=True)
+                        idle_stop_retry_after = now + START_RETRY_SECONDS
+                    else:
+                        clear_retired_idle_playlist(retired)
+                elif (idle_playlist and playlist == idle_playlist and has_queue and
+                      not paused and now >= idle_stop_retry_after):
+                    # A guest song is waiting; free FPP so the queue can start.
+                    try:
+                        stop_fpp_playlist()
+                    except Exception as exc:
+                        print("Idle lights stop error:", exc, flush=True)
+                        idle_stop_retry_after = now + START_RETRY_SECONDS
+                    else:
+                        idle_stop_retry_after = now + POLL_SECONDS
+                continue
+
+            if paused:
+                continue
+            if has_queue:
+                if now < retry_after:
+                    continue
+                attempted, started = start_next_queued_playlist()
+                if attempted:
+                    retry_after = 0.0 if started else now + START_RETRY_SECONDS
+                if started:
+                    sleep_for = 3.0  # give FPP time to switch from idle to playing
+            elif idle_playlist and now >= idle_retry_after:
+                attempted, started = start_idle_playlist()
+                if attempted:
+                    idle_retry_after = 0.0 if started else now + START_RETRY_SECONDS
+                if started:
+                    sleep_for = 3.0
+        if sleep_for:
+            time.sleep(sleep_for)
 
 
 def try_unlock(pin, scope):
-    """Check the shared PIN for startup access or an admin session."""
-    if scope not in ("admin", "startup"):
+    """Check the shared PIN for startup access, admin, or a DJ session."""
+    if scope not in ("admin", "startup", "dj"):
         return {"ok": False, "message": "Bad request"}, 400
     now = time.monotonic()
     with lock:
@@ -1033,7 +2206,7 @@ def try_unlock(pin, scope):
                 del tokens[t]
             if scope == "startup":
                 return {"ok": True, "scope": "startup"}, 200
-            seconds = ADMIN_SESSION_SECONDS
+            seconds = DJ_SESSION_SECONDS if scope == "dj" else ADMIN_SESSION_SECONDS
             token = secrets.token_hex(16)
             tokens[token] = (now + seconds, scope)
             reply = {"ok": True, "token": token, "seconds": seconds, "scope": scope}
@@ -1064,7 +2237,7 @@ def token_ok(token, scope):
         if now >= exp:
             del tokens[token]
             return False
-        return tscope == "admin" and scope == "admin"
+        return scope in ("admin", "dj") and tscope == scope
 
 
 def consume_token(token, scope):
@@ -1237,6 +2410,7 @@ class Handler(BaseHTTPRequestHandler):
                 "volume": st["volume"],
                 "paused": paused,
                 "queue_error": st.get("queue_error"),
+                "dj_mode": dj_mode_active(),
             })
         else:
             self.send_error(404)
@@ -1246,6 +2420,15 @@ class Handler(BaseHTTPRequestHandler):
         if data is None:
             return
         path = self.path
+        if path == "/api/dj-recovery":
+            self.handle_dj_recovery(data)
+            return
+        if dj_mode_active() and path != "/api/lock":
+            self.send_json({
+                "ok": False, "dj_mode": True,
+                "message": "The kiosk is disabled while DJ Mode is active.",
+            }, 423)
+            return
         if path == "/api/request":
             self.handle_request(data)
         elif path == "/api/unlock":
@@ -1285,6 +2468,42 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_fpp_power(data, path.rsplit("/", 1)[-1])
         else:
             self.send_error(404)
+
+    def handle_dj_recovery(self, data):
+        if not dj_mode_active():
+            self.send_json({"ok": False, "message": "DJ Mode is not active."}, 409)
+            return
+        queue_choice = data.get("queue")
+        if queue_choice not in (None, "", "resume", "clear"):
+            self.send_json({"ok": False, "message": "Choose resume or clear for the guest queue."}, 400)
+            return
+        response, status = try_unlock(data.get("pin", ""), "startup")
+        if status != 200:
+            self.send_json(response, status)
+            return
+        if not dj_mode_active():
+            self.send_json({"ok": False, "message": "DJ Mode is not active."}, 409)
+            return
+        if queue_choice not in ("resume", "clear"):
+            with lock:
+                queue_count = len(queue)
+            self.send_json({
+                "ok": True, "pin_ok": True, "queue_count": queue_count,
+                "message": "PIN accepted. Choose what to do with the guest queue.",
+            })
+            return
+        try:
+            result = disable_dj_mode(queue_choice == "clear", revoke_sessions=True)
+        except DJError as exc:
+            self.send_json({"ok": False, "message": str(exc)}, exc.status)
+            return
+        self.send_json({
+            "ok": True,
+            "dj_mode": False,
+            "queue_cleared": queue_choice == "clear",
+            "warning": result["warning"],
+            "message": result["message"],
+        })
 
     def handle_fpp_power(self, data, action):
         if not token_ok(data.get("token"), "admin"):
@@ -1815,6 +3034,224 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"ok": True, "message": label + " the kiosk Pi"})
 
 
+class DJHandler(Handler):
+    """LAN-facing DJ interface. Serves only /dj.html and /dj/api/*."""
+
+    def _serve_dj_page(self):
+        try:
+            body = DJ_HTML_PATH.read_bytes()
+        except OSError:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _dj_authorized(self, token):
+        if token_ok(token, "dj"):
+            return True
+        self.send_json({
+            "ok": False, "locked": True,
+            "message": "DJ session expired. Enter the kiosk PIN again.",
+        }, 403)
+        return False
+
+    def _dj_fail(self, exc):
+        if isinstance(exc, DJError):
+            self.send_json({"ok": False, "message": str(exc)}, exc.status)
+        else:
+            print("DJ handler error:", exc, flush=True)
+            self.send_json({"ok": False, "message": "Unexpected DJ server error."}, 500)
+
+    def do_GET(self):
+        request_path = urllib.parse.urlsplit(self.path).path
+        if request_path in ("/", "/dj.html"):
+            self._serve_dj_page()
+            return
+        if request_path == "/dj/api/state":
+            self.send_json(dj_public_state())
+            return
+        if request_path == "/dj/api/library":
+            if not self._dj_authorized(self.headers.get("X-DJ-Token")):
+                return
+            try:
+                library = dj_library()
+            except Exception as exc:
+                self._dj_fail(exc)
+                return
+            self.send_json({"ok": True, **library})
+            return
+        self.send_error(404)
+
+    def do_POST(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        if path == "/dj/api/upload":
+            self.handle_dj_upload(parsed)
+            return
+        data = self.read_json()
+        if data is None:
+            return
+        if path == "/dj/api/unlock":
+            self.send_json(*try_unlock(data.get("pin", ""), "dj"))
+            return
+        token = data.get("token")
+        if not token:
+            token = self.headers.get("X-DJ-Token")
+        if path == "/dj/api/lock":
+            if isinstance(token, str):
+                with lock:
+                    entry = tokens.get(token)
+                    if entry is not None and entry[1] == "dj":
+                        del tokens[token]
+            self.send_json({"ok": True})
+            return
+        if not self._dj_authorized(token):
+            return
+        try:
+            if path == "/dj/api/mode/enable":
+                result = enable_dj_mode()
+                self.send_json({"ok": True, "message": result["message"],
+                                "warning": result["warning"]})
+            elif path == "/dj/api/mode/disable":
+                choice = data.get("queue")
+                if choice not in ("resume", "clear"):
+                    raise DJError("Choose resume or clear for the guest queue.", 400)
+                result = disable_dj_mode(choice == "clear", revoke_sessions=False)
+                self.send_json({
+                    "ok": True, "message": result["message"],
+                    "warning": result["warning"],
+                    "queue_cleared": choice == "clear",
+                })
+            elif path == "/dj/api/playlists/save":
+                item = dj_save_playlist(data)
+                self.send_json({"ok": True, "playlist": item, "message": "Playlist saved"})
+            elif path == "/dj/api/playlists/delete":
+                item = dj_delete_playlist(data)
+                self.send_json({"ok": True, "id": item["id"], "message": "Playlist deleted"})
+            elif path == "/dj/api/shows/save":
+                item = dj_save_show(data)
+                self.send_json({"ok": True, "show": item, "message": "Show saved"})
+            elif path == "/dj/api/shows/delete":
+                item = dj_delete_show(data)
+                self.send_json({"ok": True, "id": item["id"], "message": "Show deleted"})
+            elif path == "/dj/api/play/audio":
+                self.send_json({"ok": True, "message": dj_play_audio(data)})
+            elif path == "/dj/api/play/show":
+                self.send_json({"ok": True, "message": dj_play_show(data)})
+            elif path == "/dj/api/play/sequence":
+                self.send_json({"ok": True, "message": dj_play_sequence(data)})
+            elif path == "/dj/api/stop":
+                self.send_json({"ok": True, "message": dj_stop_playback()})
+            elif path == "/dj/api/next":
+                self.send_json({"ok": True, "message": dj_skip(previous=False)})
+            elif path == "/dj/api/previous":
+                self.send_json({"ok": True, "message": dj_skip(previous=True)})
+            elif path == "/dj/api/volume":
+                vol = dj_set_volume(data.get("volume"))
+                self.send_json({"ok": True, "volume": vol})
+            else:
+                self.send_error(404)
+        except Exception as exc:
+            self._dj_fail(exc)
+
+    def handle_dj_upload(self, parsed):
+        if not self._dj_authorized(self.headers.get("X-DJ-Token")):
+            return
+        if self.headers.get("Transfer-Encoding") is not None:
+            self.close_connection = True
+            self.send_json({"ok": False, "message": "Transfer-Encoding is not supported"}, 400)
+            return
+        raw_length = self.headers.get("Content-Length")
+        try:
+            length = int(raw_length) if raw_length is not None else None
+        except ValueError:
+            length = None
+        if length is None or length < 0:
+            self.close_connection = True
+            self.send_json({"ok": False, "message": "A valid Content-Length is required"}, 411)
+            return
+        if length == 0:
+            self.send_json({"ok": False, "message": "Choose an audio file to upload"}, 400)
+            return
+        if length > DJ_MAX_AUDIO_BYTES:
+            self.close_connection = True
+            self.send_json({
+                "ok": False,
+                "message": "Audio uploads are limited to %d MB." % DJ_MAX_AUDIO_MB,
+            }, 413)
+            return
+        if self.headers.get_content_type() != "application/octet-stream":
+            self.close_connection = True
+            self.send_json({"ok": False, "message": "Content-Type must be application/octet-stream"}, 415)
+            return
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        raw_name = (query.get("filename") or [""])[0]
+        try:
+            filename = sanitize_audio_filename(raw_name)
+        except ValueError as exc:
+            self.close_connection = True
+            self.send_json({"ok": False, "message": str(exc)}, 400)
+            return
+        try:
+            existing = fpp_list_media()
+        except Exception as exc:
+            print("DJ upload library check error:", exc, flush=True)
+            self.close_connection = True
+            self.send_json({
+                "ok": False, "message": "Could not check the FPP audio library before uploading.",
+            }, 502)
+            return
+        existing_folded = {name.casefold() for name in existing}
+        if filename in existing or filename.casefold() in existing_folded:
+            self.close_connection = True
+            self.send_json({
+                "ok": False,
+                "message": "An audio file named %s already exists on FPP. Rename the file and try again." % filename,
+            }, 409)
+            return
+        temp_path = None
+        try:
+            descriptor, temp_name = tempfile.mkstemp(
+                prefix="songkiosk_dj_upload_",
+                suffix=os.path.splitext(filename)[1].lower())
+            temp_path = Path(temp_name)
+            remaining = length
+            with os.fdopen(descriptor, "wb") as handle:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError("Incomplete upload")
+                    handle.write(chunk)
+                    remaining -= len(chunk)
+            fpp_upload_audio(str(temp_path), filename)
+        except ValueError as exc:
+            self.close_connection = True
+            self.send_json({"ok": False, "message": str(exc)}, 400)
+            return
+        except FppAPIError as exc:
+            self.send_json({"ok": False, "message": str(exc)}, 502)
+            return
+        except OSError as exc:
+            print("DJ upload error:", exc, flush=True)
+            self.close_connection = True
+            self.send_json({"ok": False, "message": "Upload failed before it completed."}, 400)
+            return
+        finally:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+        self.send_json({
+            "ok": True, "filename": filename,
+            "message": "Uploaded " + filename,
+        })
+
+
 class KioskHTTPServer(ThreadingHTTPServer):
     """Threaded HTTP server with a fixed worker limit and small accept backlog."""
     daemon_threads = True
@@ -1858,8 +3295,16 @@ if __name__ == "__main__":
     check_config()
     try:
         load_playlist_config()
+        load_dj_data()
     except (OSError, ValueError) as exc:
-        raise SystemExit("Playlist configuration error: %s" % exc)
+        raise SystemExit("Configuration error: %s" % exc)
+    if DJ_PORT:
+        try:
+            dj_server = KioskHTTPServer((DJ_HOST, DJ_PORT), DJHandler)
+        except OSError as exc:
+            raise SystemExit("Could not start DJ listener on %s:%d: %s" % (DJ_HOST, DJ_PORT, exc))
+        threading.Thread(target=dj_server.serve_forever, daemon=True).start()
+        print("DJ interface listening on %s:%d" % (DJ_HOST, DJ_PORT), flush=True)
     threading.Thread(target=worker, daemon=True).start()
     print("Song kiosk listening on %s:%d" % (HOST, PORT), flush=True)
     KioskHTTPServer((HOST, PORT), Handler).serve_forever()

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>Pick a Song</title>
+<link rel="icon" href="data:,">
 <style>
   * { box-sizing: border-box; -webkit-user-select: none; user-select: none; }
   html, body { margin: 0; height: 100%; background: #0b1d12; color: #fff;
@@ -800,6 +801,90 @@
     color: var(--sage-500);
     font-size: 14px;
   }
+  #djDisabled {
+    position: fixed;
+    inset: 0;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 40;
+    overflow: hidden;
+    isolation: isolate;
+    cursor: pointer;
+    background:
+      radial-gradient(ellipse at 50% 42%, rgba(35, 81, 51, .55), transparent 58%),
+      linear-gradient(160deg, #10251b 0%, #07120c 68%);
+  }
+  #djDisabled [hidden] { display: none !important; }
+  .dj-tap-view {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 90px 24px 40px;
+    text-align: center;
+    pointer-events: none;
+  }
+  .dj-mark::before { content: "\2744"; }
+  .dj-title {
+    margin: 24px 0 8px;
+    color: var(--cream-100);
+    font-size: clamp(42px, 9vw, 88px);
+    font-weight: 800;
+    letter-spacing: .02em;
+    line-height: 1.05;
+    text-shadow: 0 0 30px rgba(232, 189, 104, .22);
+  }
+  .dj-sub {
+    margin: 0;
+    color: var(--amber-400);
+    font-size: clamp(15px, 2.8vw, 22px);
+    font-weight: 750;
+    letter-spacing: .26em;
+    text-transform: uppercase;
+  }
+  .dj-tap {
+    margin: clamp(36px, 9vh, 72px) 0 6px;
+    color: var(--cream-100);
+    font-size: clamp(17px, 3.6vw, 22px);
+  }
+  .dj-tap-hint { margin: 0; color: var(--sage-500); font-size: clamp(13px, 2.2vw, 16px); }
+  .dj-panel {
+    position: relative;
+    z-index: 2;
+    width: min(92vw, 520px);
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+    text-align: center;
+    cursor: default;
+  }
+  .dj-dots { display: flex; justify-content: center; gap: 12px; margin: 14px 0; }
+  .dj-dots span {
+    width: 20px; height: 20px; border: 2px solid #91a995; border-radius: 50%;
+  }
+  .dj-dots span.on { border-color: var(--forest-700); background: var(--forest-700); }
+  .dj-msg { min-height: 28px; margin: 4px 0 8px; color: #a43e35;
+    font-size: 16px; font-weight: 650; }
+  .dj-keys { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+  .dj-keys button {
+    min-height: clamp(54px, 10vh, 74px);
+    border: 1px solid rgba(255, 255, 255, .12);
+    border-radius: 15px;
+    background: #315b43;
+    box-shadow: 0 3px 0 #1c3a29;
+    color: var(--cream-100);
+    font-size: clamp(25px, 4.6vh, 36px);
+    font-weight: 700;
+  }
+  .dj-keys button:hover:not(:disabled) { background: #3c6b50; }
+  .dj-keys button:disabled { opacity: .55; }
+  .dj-actions { display: grid; gap: 10px; margin-top: 16px; }
+  .dj-actions button { min-height: 62px; font-size: 19px; }
 
   @media (orientation: landscape) and (min-width: 760px) {
     #grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -989,9 +1074,9 @@
       transition-duration: .01ms !important;
     }
     #toast, #grid button.song-entering { animation: none; }
-    #sleepScreen .saver-snow i { animation: none; opacity: .55; }
-    #sleepScreen .saver-light { animation: none; opacity: .85; filter: none; }
-    #sleepScreen .saver-mark { animation: none; }
+    #sleepScreen .saver-snow i, #djDisabled .saver-snow i { animation: none; opacity: .55; }
+    #sleepScreen .saver-light, #djDisabled .saver-light { animation: none; opacity: .85; filter: none; }
+    #sleepScreen .saver-mark, #djDisabled .saver-mark { animation: none; }
   }
 </style>
 </head>
@@ -1279,6 +1364,48 @@
       <p class="saver-kiosk">SONG KIOSK</p>
       <p class="saver-wake">Tap anywhere to wake</p>
       <p class="saver-pin">Admin PIN required</p>
+    </div>
+  </div>
+  <div id="djDisabled" role="dialog" aria-modal="true" aria-labelledby="djDisabledTitle"
+    aria-describedby="djDisabledDesc" aria-hidden="true" inert>
+    <div class="saver-snow" aria-hidden="true">
+      <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+      <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+    </div>
+    <div class="saver-lights" aria-hidden="true">
+      <i class="saver-light"></i><i class="saver-light"></i><i class="saver-light"></i>
+      <i class="saver-light"></i><i class="saver-light"></i><i class="saver-light"></i>
+      <i class="saver-light"></i><i class="saver-light"></i><i class="saver-light"></i>
+    </div>
+    <div class="dj-tap-view" id="djTapView">
+      <div class="saver-mark dj-mark" aria-hidden="true"></div>
+      <h2 class="dj-title" id="djDisabledTitle">Kiosk Disabled</h2>
+      <p class="dj-sub" id="djDisabledDesc">DJ Mode is active</p>
+      <p class="dj-tap">Tap anywhere to manage the kiosk</p>
+      <p class="dj-tap-hint">Admin PIN required to exit DJ Mode</p>
+    </div>
+    <div class="panel dj-panel" id="djRecoveryPanel" role="document" hidden>
+      <div id="djPinStep">
+        <h2>Exit DJ Mode</h2>
+        <p class="hint">Enter the six-digit admin PIN to re-enable the kiosk.</p>
+        <div id="djDots" class="dj-dots" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div id="djPinMsg" class="dj-msg" role="alert" aria-live="assertive"></div>
+        <div id="djKeys" class="dj-keys" role="group" aria-label="Admin PIN keypad"></div>
+        <div class="row2"><button id="djPinCancel" class="quiet" type="button">Back</button></div>
+      </div>
+      <div id="djQueueStep" hidden>
+        <h2>End DJ Mode?</h2>
+        <p class="hint" id="djQueuePrompt">The kiosk will be re-enabled.</p>
+        <p class="hint">Choose what should happen to songs guests already queued.</p>
+        <div class="dj-actions">
+          <button id="djResumeBtn" class="quiet" type="button">Resume guest queue</button>
+          <button id="djClearBtn" class="quiet" type="button">Clear guest queue</button>
+        </div>
+        <div id="djQueueMsg" class="dj-msg" role="status" aria-live="polite"></div>
+        <div class="row2"><button id="djQueueBack" class="quiet" type="button">Back</button></div>
+      </div>
     </div>
   </div>
 
@@ -1595,6 +1722,7 @@
     try {
       const st = await (await fetch('/api/state')).json();
       lastState = st;
+      applyDjMode(Boolean(st.dj_mode));
       const banner = $('banner');
       if (!st.fpp_ok) {
         banner.textContent = "Can't reach the light controller";
@@ -2916,6 +3044,205 @@
     setInterval(refresh, 2000);
   }
 
+  /* ---------- DJ mode disabled screen ---------- */
+  let djOverlayShown = false;
+  let djOverlayStage = 'tap';
+  let djOverlayPin = '';
+  let djOverlayBusy = false;
+
+  function renderDjDots() {
+    const dots = $('djDots').children;
+    for (let i = 0; i < dots.length; i++) dots[i].className = i < djOverlayPin.length ? 'on' : '';
+  }
+
+  function setDjRecoveryBusy(busy) {
+    djOverlayBusy = busy;
+    Array.from($('djPinStep').querySelectorAll('button')).forEach((button) => {
+      button.disabled = busy;
+    });
+    Array.from($('djQueueStep').querySelectorAll('button')).forEach((button) => {
+      button.disabled = busy;
+    });
+  }
+
+  function showDjOverlay() {
+    if (djOverlayShown) return;
+    djOverlayShown = true;
+    djOverlayStage = 'tap';
+    djOverlayPin = '';
+    djOverlayBusy = false;
+    $('kioskScreen').inert = true;
+    ['playbackModeScreen', 'modal', 'sleepScreen'].forEach((id) => {
+      const element = $(id);
+      if (!element) return;
+      element.inert = true;
+      element.setAttribute('aria-hidden', 'true');
+    });
+    $('djRecoveryPanel').hidden = true;
+    $('djTapView').hidden = false;
+    $('djPinStep').hidden = false;
+    $('djQueueStep').hidden = true;
+    $('djPinMsg').textContent = '';
+    $('djQueueMsg').textContent = '';
+    renderDjDots();
+    const overlay = $('djDisabled');
+    overlay.style.display = 'flex';
+    overlay.inert = false;
+    overlay.setAttribute('aria-hidden', 'false');
+  }
+
+  function hideDjOverlay() {
+    if (!djOverlayShown) return;
+    djOverlayShown = false;
+    djOverlayPin = '';
+    djOverlayBusy = false;
+    const overlay = $('djDisabled');
+    overlay.style.display = 'none';
+    overlay.inert = true;
+    overlay.setAttribute('aria-hidden', 'true');
+    ['playbackModeScreen', 'modal', 'sleepScreen'].forEach((id) => {
+      const element = $(id);
+      if (!element) return;
+      element.inert = false;
+      element.removeAttribute('aria-hidden');
+    });
+    $('djRecoveryPanel').hidden = true;
+    $('djTapView').hidden = false;
+  }
+
+  function closeDjRecovery() {
+    if (djOverlayBusy) return;
+    djOverlayStage = 'tap';
+    djOverlayPin = '';
+    $('djPinMsg').textContent = '';
+    $('djQueueMsg').textContent = '';
+    renderDjDots();
+    $('djRecoveryPanel').hidden = true;
+    $('djPinStep').hidden = false;
+    $('djQueueStep').hidden = true;
+    $('djTapView').hidden = false;
+  }
+
+  function openDjPinStep(msg) {
+    djOverlayStage = 'pin';
+    djOverlayPin = '';
+    djOverlayBusy = false;
+    $('djTapView').hidden = true;
+    $('djRecoveryPanel').hidden = false;
+    $('djPinStep').hidden = false;
+    $('djQueueStep').hidden = true;
+    $('djPinMsg').textContent = msg || '';
+    $('djQueueMsg').textContent = '';
+    $('djQueuePrompt').textContent = '';
+    renderDjDots();
+    setDjRecoveryBusy(false);
+    const firstKey = $('djKeys').querySelector('button');
+    if (firstKey) firstKey.focus({ preventScroll: true });
+  }
+
+  function djPressKey(k) {
+    if (djOverlayBusy || djOverlayStage !== 'pin') return;
+    $('djPinMsg').textContent = '';
+    if (k === 'Clear') djOverlayPin = '';
+    else if (k === 'Back') djOverlayPin = djOverlayPin.slice(0, -1);
+    else if (djOverlayPin.length < 6) djOverlayPin += k;
+    renderDjDots();
+    if (djOverlayPin.length === 6) verifyDjPin();
+  }
+
+  async function verifyDjPin() {
+    if (djOverlayBusy) return;
+    setDjRecoveryBusy(true);
+    const entered = djOverlayPin;
+    try {
+      const r = await postJSON('/api/dj-recovery', { pin: entered });
+      if (r.data.ok && r.data.pin_ok) {
+        setDjRecoveryBusy(false);
+        djOverlayStage = 'queue';
+        $('djPinStep').hidden = true;
+        $('djQueueStep').hidden = false;
+        const count = Number(r.data.queue_count) || 0;
+        $('djQueuePrompt').textContent = count > 0
+          ? 'DJ Mode will end and the kiosk will be re-enabled. ' + count +
+            ' guest song' + (count === 1 ? ' is' : 's are') + ' waiting in the queue.'
+          : 'DJ Mode will end and the kiosk will be re-enabled. The guest queue is empty.';
+        $('djQueueMsg').textContent = '';
+        $('djResumeBtn').focus({ preventScroll: true });
+        return;
+      }
+      djOverlayPin = '';
+      renderDjDots();
+      $('djPinMsg').textContent = r.data.message || 'Wrong PIN';
+    } catch (e) {
+      djOverlayPin = '';
+      renderDjDots();
+      $('djPinMsg').textContent = 'Could not contact the kiosk server';
+    } finally {
+      setDjRecoveryBusy(false);
+    }
+  }
+
+  async function finishDjRecovery(queueChoice) {
+    if (djOverlayBusy) return;
+    setDjRecoveryBusy(true);
+    const entered = djOverlayPin;
+    try {
+      const r = await postJSON('/api/dj-recovery', { pin: entered, queue: queueChoice });
+      if (r.data.ok) {
+        sessionStorage.setItem('songkioskDjResumed', '1');
+        location.reload();
+        return;
+      }
+      if (r.data.locked || r.status === 429 || r.status === 403) {
+        djOverlayStage = 'pin';
+        djOverlayPin = '';
+        renderDjDots();
+        $('djPinStep').hidden = false;
+        $('djQueueStep').hidden = true;
+        $('djPinMsg').textContent = r.data.message || 'Could not verify the admin PIN';
+      } else {
+        $('djQueueMsg').textContent = r.data.message || 'Could not exit DJ Mode';
+      }
+    } catch (e) {
+      $('djQueueMsg').textContent = 'Could not contact the kiosk server';
+    } finally {
+      if (djOverlayShown) setDjRecoveryBusy(false);
+    }
+  }
+
+  function applyDjMode(isActive) {
+    if (isActive) {
+      showDjOverlay();
+      return;
+    }
+    if (!djOverlayShown) return;
+    hideDjOverlay();
+    if (startupComplete) {
+      sessionStorage.setItem('songkioskDjResumed', '1');
+      location.reload();
+      return;
+    }
+    // DJ Mode ended remotely before this kiosk ever finished startup.
+    $('kioskScreen').inert = true;
+    $('modal').style.display = 'flex';
+    $('modal').inert = false;
+    $('modal').setAttribute('aria-hidden', 'false');
+    pinScope = 'startup';
+    pin = '';
+    showPinPane('');
+  }
+
+  async function checkDjMode() {
+    try {
+      const res = await fetch('/api/state');
+      if (!res.ok) return;
+      const st = await res.json();
+      applyDjMode(Boolean(st.dj_mode));
+    } catch (e) {
+      // Keep the current screen if the kiosk server is briefly unavailable.
+    }
+  }
+
   const confirmationResets = new Set();
 
   function resetConfirmations() {
@@ -3094,7 +3421,64 @@
   $('shutdownBtn').addEventListener('click', () => requestKioskPowerAction('shutdown'));
   $('sleepBtn').addEventListener('click', requestSleepScreen);
 
+  /* ---------- DJ disabled overlay wiring ---------- */
+  const djKeysEl = $('djKeys');
+  ['1','2','3','4','5','6','7','8','9','Clear','0','Back'].forEach((k) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = k === 'Back' ? '\u232B' : (k === 'Clear' ? 'C' : k);
+    button.addEventListener('click', () => djPressKey(k));
+    djKeysEl.appendChild(button);
+  });
+  $('djDisabled').addEventListener('click', () => {
+    if (djOverlayShown && djOverlayStage === 'tap') openDjPinStep('');
+  });
+  $('djRecoveryPanel').addEventListener('click', (event) => event.stopPropagation());
+  $('djPinCancel').addEventListener('click', closeDjRecovery);
+  $('djQueueBack').addEventListener('click', closeDjRecovery);
+  $('djResumeBtn').addEventListener('click', () => finishDjRecovery('resume'));
+  $('djClearBtn').addEventListener('click', () => finishDjRecovery('clear'));
+  document.addEventListener('keydown', (event) => {
+    if (!djOverlayShown) return;
+    if (djOverlayStage === 'pin') {
+      if (/^[0-9]$/.test(event.key)) {
+        event.preventDefault();
+        djPressKey(event.key);
+      } else if (event.key === 'Backspace') {
+        event.preventDefault();
+        djPressKey('Back');
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        closeDjRecovery();
+      }
+    } else if (djOverlayStage === 'queue' && event.key === 'Escape') {
+      event.preventDefault();
+      closeDjRecovery();
+    } else if (djOverlayStage === 'tap' && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      openDjPinStep('');
+    }
+  });
+
   focusPaneControl($('pinPane'));
+
+  const djResumed = sessionStorage.getItem('songkioskDjResumed') === '1';
+  if (djResumed) sessionStorage.removeItem('songkioskDjResumed');
+  if (djResumed) {
+    startupComplete = true;
+    pinScope = 'admin';
+    $('modal').style.display = 'none';
+    $('modal').inert = true;
+    $('modal').setAttribute('aria-hidden', 'true');
+    hidePanes();
+    $('kioskScreen').inert = false;
+    startKiosk();
+  } else {
+    checkDjMode();
+    setInterval(() => {
+      if (!kioskStarted) checkDjMode();
+    }, 2000);
+  }
 
 </script>
 </body>

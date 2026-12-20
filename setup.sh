@@ -35,13 +35,16 @@
 #      setup.sh is installed instead.
 #   4. Creates /etc/songkiosk.env with FPP_URL, FPP credentials, ADMIN_PIN,
 #      and optional Tuya smart-outlet settings. The file is root-owned 0600.
+#      Optional DJ_HOST, DJ_PORT, and DJ_MAX_AUDIO_MB settings are preserved
+#      when present (defaults: 0.0.0.0, 8081, and 200).
 #   5. Installs the systemd service and a drop-in that runs it as the desktop
 #      user instead of the hardcoded "kiosk" account.
 #   6. Installs the clock helper and the narrow sudoers rules for reboot,
 #      shutdown, and clock changes.
 #   7. Enables desktop autologin, disables labwc screen blanking, adds the
 #      Chromium kiosk launcher, and sets the Falcon logo wallpaper.
-#   8. Starts the server and verifies http://127.0.0.1:8080/startup-logo.png.
+#   8. Starts the server and verifies http://127.0.0.1:8080/startup-logo.png
+#      and the LAN DJ interface on port 8081 (unless DJ_PORT=0).
 #
 # WHAT "SETUP / RECONFIGURE" DOES
 #   * Change credentials rewrites /etc/songkiosk.env and restarts the service.
@@ -114,7 +117,8 @@
 # ENVIRONMENT OVERRIDES (for unattended installs)
 #   KIOSK_USER, INSTALL_DIR, SONGKIOSK_REPO, SONGKIOSK_REF, FPP_URL,
 #   FPP_USERNAME, FPP_PASSWORD, ADMIN_PIN, TUYA_API_URL, TUYA_ACCESS_ID,
-#   TUYA_ACCESS_SECRET, TUYA_DEVICE_ID, TUYA_SWITCH_CODE.
+#   TUYA_ACCESS_SECRET, TUYA_DEVICE_ID, TUYA_SWITCH_CODE, DJ_HOST, DJ_PORT,
+#   DJ_MAX_AUDIO_MB.
 #
 #   Example:
 #     sudo FPP_URL=http://192.168.50.141 \
@@ -135,8 +139,8 @@
 #
 # WHAT IS PRESERVED ON RE-RUN
 #   Install/Update and Repair preserve /etc/songkiosk.env and the existing
-#   playlist_config.json, lights_config.json, settings.json, and admin_pin.json.
-#   Uninstall intentionally deletes them after confirmation.
+#   playlist_config.json, lights_config.json, settings.json, admin_pin.json,
+#   and dj_data.json. Uninstall intentionally deletes them after confirmation.
 #
 # TROUBLESHOOTING
 #   sudo systemctl status songkiosk.service
@@ -149,6 +153,9 @@
 #     Tuya secret. It is written root:root mode 0600 and is never printed.
 #   - The kiosk server binds only to 127.0.0.1 and is intended only for the
 #     Chromium instance on this Pi.
+#   - The DJ interface is a separate listener on 0.0.0.0:8081 (DJ_HOST/DJ_PORT)
+#     protected by the admin PIN. Set DJ_PORT=0 to disable it or DJ_HOST to a
+#     specific address. It is unencrypted HTTP, so use a trusted local network.
 #   - The sudoers rules allow only reboot, poweroff, and the fixed clock helper.
 #   - Use this kiosk only on a trusted local network.
 #
@@ -188,6 +195,7 @@ RUNTIME_COMMIT=""
 RUNTIME_FILES=(
     "server.py"
     "index.html"
+    "dj.html"
     "startup.html"
     "kiosk-start.sh"
     "songkiosk_time_control.py"
@@ -309,7 +317,7 @@ ensure_root() {
     info "Administrator privileges are required. Re-running setup.sh with sudo..."
     # Re-exec through bash so this also works when the executable bit was
     # lost while copying the project from Windows.
-    exec sudo --preserve-env=KIOSK_USER,INSTALL_DIR,SONGKIOSK_REPO,SONGKIOSK_REF,SONGKIOSK_RUNTIME_URL,FPP_URL,FPP_USERNAME,FPP_PASSWORD,ADMIN_PIN,TUYA_API_URL,TUYA_ACCESS_ID,TUYA_ACCESS_SECRET,TUYA_DEVICE_ID,TUYA_SWITCH_CODE -- bash "$SCRIPT_PATH" "$@"
+    exec sudo --preserve-env=KIOSK_USER,INSTALL_DIR,SONGKIOSK_REPO,SONGKIOSK_REF,SONGKIOSK_RUNTIME_URL,FPP_URL,FPP_USERNAME,FPP_PASSWORD,ADMIN_PIN,TUYA_API_URL,TUYA_ACCESS_ID,TUYA_ACCESS_SECRET,TUYA_DEVICE_ID,TUYA_SWITCH_CODE,DJ_HOST,DJ_PORT,DJ_MAX_AUDIO_MB -- bash "$SCRIPT_PATH" "$@"
 }
 
 init_logging() {
@@ -470,6 +478,7 @@ validate_runtime_files() {
     fi
 
     grep -qi '<html' "$RUNTIME_DIR/index.html" || die "The downloaded index.html does not look like an HTML page."
+    grep -qi '<html' "$RUNTIME_DIR/dj.html" || die "The downloaded dj.html does not look like an HTML page."
     grep -qi '<html' "$RUNTIME_DIR/startup.html" || die "The downloaded startup.html does not look like an HTML page."
     grep -q '^\[Service\]' "$RUNTIME_DIR/songkiosk.service" && \
         grep -q '^ExecStart=' "$RUNTIME_DIR/songkiosk.service" || \
@@ -583,6 +592,9 @@ load_env_values() {
     CUR_TUYA_ACCESS_SECRET="$(read_env_value TUYA_ACCESS_SECRET || true)"
     CUR_TUYA_DEVICE_ID="$(read_env_value TUYA_DEVICE_ID || true)"
     CUR_TUYA_SWITCH_CODE="$(read_env_value TUYA_SWITCH_CODE || true)"
+    CUR_DJ_HOST="$(read_env_value DJ_HOST || true)"
+    CUR_DJ_PORT="$(read_env_value DJ_PORT || true)"
+    CUR_DJ_MAX_AUDIO_MB="$(read_env_value DJ_MAX_AUDIO_MB || true)"
 }
 
 env_complete() {
@@ -712,6 +724,9 @@ collect_config() {
         CFG_TUYA_ACCESS_SECRET="${TUYA_ACCESS_SECRET-${CUR_TUYA_ACCESS_SECRET:-}}"
         CFG_TUYA_DEVICE_ID="${TUYA_DEVICE_ID-${CUR_TUYA_DEVICE_ID:-}}"
         CFG_TUYA_SWITCH_CODE="${TUYA_SWITCH_CODE-${CUR_TUYA_SWITCH_CODE:-}}"
+        CFG_DJ_HOST="${DJ_HOST-${CUR_DJ_HOST:-}}"
+        CFG_DJ_PORT="${DJ_PORT-${CUR_DJ_PORT:-}}"
+        CFG_DJ_MAX_AUDIO_MB="${DJ_MAX_AUDIO_MB-${CUR_DJ_MAX_AUDIO_MB:-}}"
     else
         # Install/update preserves the existing file and only fills blanks.
         CFG_FPP_URL="${CUR_FPP_URL:-${FPP_URL:-$DEFAULT_FPP_URL}}"
@@ -723,6 +738,9 @@ collect_config() {
         CFG_TUYA_ACCESS_SECRET="${CUR_TUYA_ACCESS_SECRET:-${TUYA_ACCESS_SECRET:-}}"
         CFG_TUYA_DEVICE_ID="${CUR_TUYA_DEVICE_ID:-${TUYA_DEVICE_ID:-}}"
         CFG_TUYA_SWITCH_CODE="${CUR_TUYA_SWITCH_CODE:-${TUYA_SWITCH_CODE:-}}"
+        CFG_DJ_HOST="${CUR_DJ_HOST:-${DJ_HOST:-}}"
+        CFG_DJ_PORT="${CUR_DJ_PORT:-${DJ_PORT:-}}"
+        CFG_DJ_MAX_AUDIO_MB="${CUR_DJ_MAX_AUDIO_MB:-${DJ_MAX_AUDIO_MB:-}}"
     fi
 
     if [[ "$mode" == "fresh" || "$mode" == "edit" ]]; then
@@ -797,6 +815,19 @@ collect_config() {
         [[ -n "$CFG_TUYA_ACCESS_SECRET" ]] || die "Tuya Access Secret is required when Tuya is configured."
         [[ -n "$CFG_TUYA_DEVICE_ID" ]] || die "Tuya device ID is required when Tuya is configured."
     fi
+
+    if [[ -n "$CFG_DJ_HOST" ]]; then
+        [[ "$CFG_DJ_HOST" =~ ^[A-Za-z0-9.:-]+$ ]] || die "DJ_HOST must be a bind address such as 0.0.0.0 or 127.0.0.1."
+    fi
+    if [[ -n "$CFG_DJ_PORT" ]]; then
+        [[ "$CFG_DJ_PORT" =~ ^(0|[1-9][0-9]{0,4})$ ]] || die "DJ_PORT must be a whole number between 0 and 65535."
+        (( CFG_DJ_PORT == 0 || (CFG_DJ_PORT >= 1 && CFG_DJ_PORT <= 65535) )) || die "DJ_PORT must be a whole number between 0 and 65535."
+        (( CFG_DJ_PORT != 8080 )) || die "DJ_PORT cannot be 8080 because the kiosk already uses that port."
+    fi
+    if [[ -n "$CFG_DJ_MAX_AUDIO_MB" ]]; then
+        [[ "$CFG_DJ_MAX_AUDIO_MB" =~ ^[0-9]{1,4}$ ]] || die "DJ_MAX_AUDIO_MB must be a whole number between 1 and 2048."
+        (( CFG_DJ_MAX_AUDIO_MB >= 1 && CFG_DJ_MAX_AUDIO_MB <= 2048 )) || die "DJ_MAX_AUDIO_MB must be a whole number between 1 and 2048."
+    fi
 }
 
 write_env_file() {
@@ -821,6 +852,15 @@ write_env_file() {
             if [[ -n "$CFG_TUYA_SWITCH_CODE" ]]; then
                 printf 'TUYA_SWITCH_CODE=%s\n' "$(env_quote "$CFG_TUYA_SWITCH_CODE")"
             fi
+        fi
+        if [[ -n "$CFG_DJ_HOST" ]]; then
+            printf 'DJ_HOST=%s\n' "$(env_quote "$CFG_DJ_HOST")"
+        fi
+        if [[ -n "$CFG_DJ_PORT" ]]; then
+            printf 'DJ_PORT=%s\n' "$(env_quote "$CFG_DJ_PORT")"
+        fi
+        if [[ -n "$CFG_DJ_MAX_AUDIO_MB" ]]; then
+            printf 'DJ_MAX_AUDIO_MB=%s\n' "$(env_quote "$CFG_DJ_MAX_AUDIO_MB")"
         fi
     } >"$tmp"
     chown root:root "$tmp"
@@ -953,7 +993,7 @@ install_runtime_files() {
     bash -n "$INSTALL_DIR/kiosk-start.sh"
     bash -n "$INSTALL_DIR/setup.sh"
 
-    for file in playlist_config.json lights_config.json settings.json admin_pin.json; do
+    for file in playlist_config.json lights_config.json settings.json admin_pin.json dj_data.json; do
         if [[ -f "$INSTALL_DIR/$file" ]]; then
             python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$INSTALL_DIR/$file" || \
                 die "Existing $INSTALL_DIR/$file is not valid JSON. Fix or remove it before re-running."
@@ -1128,7 +1168,7 @@ start_service() {
 }
 
 verify_service() {
-    local attempt ready=0
+    local attempt ready=0 dj_port
     for ((attempt = 0; attempt < 30; attempt++)); do
         if curl -fsS --connect-timeout 2 --max-time 5 -o /dev/null "http://127.0.0.1:8080/startup-logo.png"; then
             ready=1
@@ -1142,6 +1182,12 @@ verify_service() {
         die "$SERVICE_NAME did not become ready. See $LOG_FILE."
     fi
     grep -q '127\.0\.0\.1:8080' <<<"$(ss -ltn 2>/dev/null)" || die "The server is not listening on 127.0.0.1:8080."
+    dj_port="$(read_env_value DJ_PORT 2>/dev/null || true)"
+    dj_port="${dj_port:-8081}"
+    if [[ "$dj_port" != "0" ]]; then
+        grep -Eq "[:.]${dj_port}[[:space:]]" <<<"$(ss -ltn 2>/dev/null)" || \
+            die "The DJ interface is not listening on port ${dj_port}. Check DJ_PORT and the service log."
+    fi
     systemctl is-enabled --quiet "$SERVICE_NAME" || die "$SERVICE_NAME is not enabled."
 }
 
@@ -1158,8 +1204,15 @@ verify_sudoers() {
 }
 
 print_summary() {
-    local service_state
+    local service_state dj_port dj_line
     service_state="$(systemctl is-active "$SERVICE_NAME" 2>/dev/null || true)"
+    dj_port="$(read_env_value DJ_PORT 2>/dev/null || true)"
+    dj_port="${dj_port:-8081}"
+    if [[ "$dj_port" == "0" ]]; then
+        dj_line="disabled (DJ_PORT=0)"
+    else
+        dj_line="http://<Pi-IP>:${dj_port}/ (sign in with the admin PIN)"
+    fi
     info ""
     info "Song Kiosk installation summary"
     info "  Desktop user:      $KIOSK_USER"
@@ -1167,6 +1220,7 @@ print_summary() {
     info "  Environment file:  $ENV_FILE (root:root, 0600)"
     info "  Service:           ${service_state:-unknown}"
     info "  Local kiosk URL:   http://127.0.0.1:8080/"
+    info "  DJ interface:      $dj_line"
     info "  Autostart file:    $KIOSK_HOME/.config/labwc/autostart"
     info "  Setup script:      $INSTALL_DIR/setup.sh"
     info "  Config command:    sudo kioskconfig"

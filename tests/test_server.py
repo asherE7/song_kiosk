@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
@@ -501,9 +502,17 @@ class HttpRequestTests(unittest.TestCase):
             kiosk, "PIN_CONFIG_PATH",
             os.path.join(self.config_directory.name, "admin_pin.json"))
         self.pin_path_patcher.start()
+        self.dj_path_patcher = patch.object(
+            kiosk, "DJ_DATA_PATH",
+            os.path.join(self.config_directory.name, "dj_data.json"))
+        self.dj_path_patcher.start()
         kiosk.load_settings()
         kiosk.load_admin_pin_config()
         kiosk.load_lights_config()
+        kiosk.load_dj_data()
+        with kiosk.lock:
+            kiosk.tokens.clear()
+            kiosk.pin_state.update(fails=0, locked_until=0.0)
         kiosk.MAX_QUEUE = 1
         kiosk.load_playlist_config()
         kiosk.apply_playlist_items(HTTP_TEST_PLAYLISTS)
@@ -539,6 +548,7 @@ class HttpRequestTests(unittest.TestCase):
         self.settings_path_patcher.stop()
         self.lights_path_patcher.stop()
         self.pin_path_patcher.stop()
+        self.dj_path_patcher.stop()
         self.config_directory.cleanup()
 
     def post(self, path, body, content_type="application/json"):
@@ -1148,5 +1158,597 @@ class HttpRequestTests(unittest.TestCase):
         self.assertIsNone(kiosk.admin_pin_hash)
 
 
+class DJModeTests(unittest.TestCase):
+    def setUp(self):
+        self.original_settings = dict(kiosk.settings)
+        self.original_admin_pin = kiosk.ADMIN_PIN
+        self.original_admin_pin_hash = kiosk.admin_pin_hash
+        kiosk.ADMIN_PIN = "573924"
+        kiosk.admin_pin_hash = None
+        self.original_playlist_items = kiosk.current_playlist_items()
+        self.config_directory = tempfile.TemporaryDirectory()
+        self.patchers = [
+            patch.object(kiosk, "PLAYLIST_CONFIG_PATH",
+                         os.path.join(self.config_directory.name, "playlists.json")),
+            patch.object(kiosk, "SETTINGS_PATH",
+                         os.path.join(self.config_directory.name, "settings.json")),
+            patch.object(kiosk, "LIGHTS_CONFIG_PATH",
+                         os.path.join(self.config_directory.name, "lights.json")),
+            patch.object(kiosk, "PIN_CONFIG_PATH",
+                         os.path.join(self.config_directory.name, "admin_pin.json")),
+            patch.object(kiosk, "DJ_DATA_PATH",
+                         os.path.join(self.config_directory.name, "dj_data.json")),
+        ]
+        for patcher in self.patchers:
+            patcher.start()
+        kiosk.load_settings()
+        kiosk.load_admin_pin_config()
+        kiosk.load_lights_config()
+        kiosk.load_dj_data()
+        kiosk.load_playlist_config()
+        kiosk.apply_playlist_items(HTTP_TEST_PLAYLISTS)
+        kiosk.MAX_QUEUE = 4
+        with kiosk.lock:
+            kiosk.queue.clear()
+            kiosk.flags["paused"] = False
+            kiosk.latest.update(
+                ok=True, status="idle", playlist=None, volume=50,
+                queue_error=None, playlist_index=None, seconds_elapsed=None,
+                seconds_remaining=None, current_song=None, current_sequence=None)
+            kiosk.lights_runtime["error"] = None
+            kiosk.retired_idle_playlist = None
+            kiosk.tokens.clear()
+            kiosk.pin_state.update(fails=0, locked_until=0.0)
+        self.httpd = kiosk.KioskHTTPServer(("127.0.0.1", 0), kiosk.Handler)
+        self.dj_httpd = kiosk.KioskHTTPServer(("127.0.0.1", 0), kiosk.DJHandler)
+        self.thread = threading.Thread(
+            target=lambda: self.httpd.serve_forever(poll_interval=0.05), daemon=True)
+        self.dj_thread = threading.Thread(
+            target=lambda: self.dj_httpd.serve_forever(poll_interval=0.05), daemon=True)
+        self.thread.start()
+        self.dj_thread.start()
+        self.port = self.httpd.server_address[1]
+        self.dj_port = self.dj_httpd.server_address[1]
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.dj_httpd.shutdown()
+        self.dj_httpd.server_close()
+        self.thread.join(timeout=2)
+        self.dj_thread.join(timeout=2)
+        with kiosk.lock:
+            kiosk.queue.clear()
+            kiosk.flags["paused"] = False
+            kiosk.lights_runtime["error"] = None
+            kiosk.retired_idle_playlist = None
+        kiosk.apply_settings(self.original_settings)
+        kiosk.apply_lights_config({"idle_playlist": ""})
+        kiosk.ADMIN_PIN = self.original_admin_pin
+        kiosk.admin_pin_hash = self.original_admin_pin_hash
+        kiosk.apply_playlist_items(self.original_playlist_items)
+        for patcher in reversed(self.patchers):
+            patcher.stop()
+        self.config_directory.cleanup()
+
+    def kiosk_post(self, path, body):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        connection.request("POST", path, body=json.dumps(body).encode("utf-8"),
+                           headers={"Content-Type": "application/json"})
+        response = connection.getresponse()
+        result = response.status, json.loads(response.read())
+        connection.close()
+        return result
+
+    def dj_request(self, method, path, body=None, token=None, headers=None, raw=False):
+        connection = http.client.HTTPConnection("127.0.0.1", self.dj_port, timeout=5)
+        request_headers = dict(headers or {})
+        if token:
+            request_headers["X-DJ-Token"] = token
+        payload = body
+        if body is not None and not raw:
+            payload = json.dumps(body).encode("utf-8")
+            request_headers.setdefault("Content-Type", "application/json")
+        connection.request(method, path, body=payload, headers=request_headers)
+        response = connection.getresponse()
+        data = response.read()
+        result = response.status, data
+        connection.close()
+        return result
+
+    def dj_post(self, path, body=None, token=None):
+        status, data = self.dj_request("POST", path, body if body is not None else {},
+                                       token=token)
+        return status, json.loads(data)
+
+    def dj_token(self):
+        status, data = self.dj_post("/dj/api/unlock", {"pin": "573924"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["scope"], "dj")
+        self.assertEqual(data["seconds"], kiosk.DJ_SESSION_SECONDS)
+        return data["token"]
+
+    def admin_token(self):
+        response, status = kiosk.try_unlock("573924", "admin")
+        self.assertEqual(status, 200)
+        return response["token"]
+
+    def test_dj_data_validation_and_atomic_write(self):
+        path = kiosk.DJ_DATA_PATH
+        loaded = kiosk.load_dj_data(path)
+        self.assertEqual(loaded, {
+            "version": 1, "active": False, "pending_stop": "",
+            "playback": None, "playlists": [], "shows": [],
+        })
+        with open(path, encoding="utf-8") as data_file:
+            self.assertEqual(json.load(data_file), loaded)
+        kiosk._dj_write_file(loaded, path)
+        self.assertEqual(os.listdir(self.config_directory.name).count("dj_data.json.tmp"), 0)
+
+        invalid_values = [
+            dict(loaded, version=2),
+            dict(loaded, active="yes"),
+            dict(loaded, pending_stop="not_generated"),
+            dict(loaded, extra=True),
+            dict(loaded, playlists=[{
+                "id": "ABC", "name": "Mix", "tracks": [], "repeat": False}]),
+            dict(loaded, playlists=[{
+                "id": "abc", "name": "Mix", "tracks": ["a.mp3", "a.mp3"], "repeat": False}]),
+            dict(loaded, shows=[{
+                "id": "abc", "name": "Show",
+                "steps": [{"sequence": "x.fseq", "repeats": 0}], "repeat": False}]),
+            dict(loaded, playback={"kind": "audio"}),
+        ]
+        for value in invalid_values:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                kiosk.validate_dj_data(value)
+
+    def test_generated_playlists_are_hidden_from_kiosk_selection(self):
+        names = '["song_1", "__songkiosk_dj_abc123", "idle_show"]'
+        with patch.object(kiosk, "fpp_request", return_value=names):
+            self.assertEqual(kiosk.get_fpp_playlist_names(), ["song_1", "idle_show"])
+            self.assertEqual(
+                kiosk.get_fpp_playlist_names(include_generated=True),
+                ["song_1", "__songkiosk_dj_abc123", "idle_show"])
+            self.assertEqual(kiosk.fpp_playlist_names_raw(), [
+                "song_1", "__songkiosk_dj_abc123", "idle_show"])
+
+    def test_audio_filename_sanitization(self):
+        self.assertEqual(
+            kiosk.sanitize_audio_filename("C:\\Music\\My Song (Live)!.MP3"),
+            "My Song (Live)_.mp3")
+        self.assertEqual(kiosk.sanitize_audio_filename("../../Carol.flac"), "Carol.flac")
+        for invalid in ("", "noext", "song.exe", "song.fseq", " .wav ",
+                        "a" * 400 + ".mp3"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                kiosk.sanitize_audio_filename(invalid)
+
+    def test_dj_token_scope_and_shared_pin_lockout(self):
+        dj_reply, status = kiosk.try_unlock("573924", "dj")
+        self.assertEqual(status, 200)
+        dj_token = dj_reply["token"]
+        self.assertTrue(kiosk.token_ok(dj_token, "dj"))
+        self.assertFalse(kiosk.token_ok(dj_token, "admin"))
+        admin_reply, _ = kiosk.try_unlock("573924", "admin")
+        self.assertFalse(kiosk.token_ok(admin_reply["token"], "dj"))
+        self.assertTrue(kiosk.token_ok(admin_reply["token"], "admin"))
+
+        for _ in range(kiosk.MAX_PIN_TRIES):
+            reply, status = kiosk.try_unlock("000000", "dj")
+            self.assertIn(status, (403, 429))
+        reply, status = kiosk.try_unlock("573924", "admin")
+        self.assertEqual(status, 429)
+        self.assertFalse(reply["ok"])
+
+    def test_sequence_list_normalizes_fseq_extension(self):
+        with patch.object(
+                kiosk, "fpp_request",
+                return_value='["GreatestShow", "Carol.fseq", "folder/Bad.fseq"]'):
+            self.assertEqual(
+                kiosk.fpp_sequence_names(),
+                ["Carol.fseq", "GreatestShow.fseq"])
+
+    def test_audio_playlist_playback_skip_repeat_and_stop(self):
+        with patch.object(kiosk, "fpp_audio_names",
+                          return_value=["a.mp3", "b.mp3", "c.mp3"]):
+            saved = kiosk.dj_save_playlist({
+                "name": "Mix", "tracks": ["a.mp3", "b.mp3", "c.mp3"], "repeat": True})
+        self.assertEqual(kiosk.load_dj_data()["playlists"][0]["name"], "Mix")
+        kiosk.enable_dj_mode()
+        self.assertTrue(kiosk.dj_mode_active())
+        with patch.object(kiosk, "fpp_audio_names",
+                          return_value=["a.mp3", "b.mp3", "c.mp3"]), \
+             patch.object(kiosk, "fpp_write_playlist") as write_playlist, \
+             patch.object(kiosk, "start_fpp_playlist") as start_playlist, \
+             patch.object(kiosk, "fpp_delete_playlist") as delete_playlist:
+            message = kiosk.dj_play_audio({"id": saved["id"], "start_index": 1})
+            self.assertIn("Mix", message)
+            first_playlist = kiosk.dj_state["playback"]["fpp_playlist"]
+            self.assertTrue(first_playlist.startswith(kiosk.DJ_PLAYLIST_PREFIX))
+            self.assertEqual(write_playlist.call_args.args[0], first_playlist)
+            entries = write_playlist.call_args.args[1]
+            self.assertEqual([entry["mediaName"] for entry in entries],
+                             ["b.mp3", "c.mp3", "a.mp3"])
+            self.assertTrue(all(entry["type"] == "media" for entry in entries))
+            start_playlist.assert_called_once_with(first_playlist, "repeat_playlist")
+            self.assertEqual(kiosk.dj_state["playback"]["run_order"], [1, 2, 0])
+
+            with kiosk.lock:
+                kiosk.latest.update(
+                    status="playing", playlist=first_playlist,
+                    playlist_index=1, seconds_elapsed=12.5, seconds_remaining=30)
+            public = kiosk.dj_public_state()
+            self.assertEqual(public["playback"]["title"], "Mix")
+            transport = public["transport"]
+            self.assertTrue(transport["playing"])
+            self.assertEqual(transport["current_index"], 2)
+            self.assertTrue(transport["has_previous"])
+            self.assertTrue(transport["has_next"])
+            self.assertEqual(transport["seconds_elapsed"], 12.5)
+
+            write_playlist.reset_mock()
+            start_playlist.reset_mock()
+            kiosk.dj_skip()
+            second_playlist = kiosk.dj_state["playback"]["fpp_playlist"]
+            self.assertNotEqual(second_playlist, first_playlist)
+            self.assertEqual(
+                [entry["mediaName"] for entry in write_playlist.call_args.args[1]],
+                ["a.mp3", "b.mp3", "c.mp3"])
+            delete_playlist.assert_called_once_with(first_playlist)
+            self.assertEqual(kiosk.dj_state["playback"]["run_order"], [0, 1, 2])
+
+            with kiosk.lock:
+                kiosk.latest.update(
+                    status="playing", playlist=second_playlist, playlist_index=0)
+            kiosk.dj_skip(previous=True)
+            third_playlist = kiosk.dj_state["playback"]["fpp_playlist"]
+            self.assertEqual(
+                [entry["mediaName"] for entry in write_playlist.call_args.args[1]],
+                ["c.mp3", "a.mp3", "b.mp3"])
+            self.assertEqual(kiosk.dj_state["playback"]["run_order"], [2, 0, 1])
+
+            with patch.object(kiosk, "stop_fpp_playlist") as stop_playlist:
+                message = kiosk.dj_stop_playback()
+            self.assertEqual(message, "Playback stopped")
+            stop_playlist.assert_called_once()
+            self.assertIsNone(kiosk.dj_state["playback"])
+            self.assertIsNone(kiosk.load_dj_data()["playback"])
+            delete_playlist.assert_called_with(third_playlist)
+
+    def test_non_repeat_audio_playlist_stops_at_end(self):
+        with patch.object(kiosk, "fpp_audio_names",
+                          return_value=["a.mp3", "b.mp3"]):
+            saved = kiosk.dj_save_playlist({
+                "name": "Once", "tracks": ["a.mp3", "b.mp3"], "repeat": False})
+            with self.assertRaises(kiosk.DJError) as caught:
+                kiosk.dj_save_playlist({
+                    "name": "Bad", "tracks": ["missing.mp3"], "repeat": False})
+        self.assertEqual(caught.exception.status, 400)
+        self.assertIn("missing.mp3", str(caught.exception))
+        kiosk.enable_dj_mode()
+        with patch.object(kiosk, "fpp_audio_names", return_value=["a.mp3", "b.mp3"]), \
+             patch.object(kiosk, "fpp_write_playlist"), \
+             patch.object(kiosk, "start_fpp_playlist") as start_playlist, \
+             patch.object(kiosk, "fpp_delete_playlist"):
+            kiosk.dj_play_audio({"id": saved["id"], "start_index": 1})
+            self.assertEqual(kiosk.dj_state["playback"]["run_order"], [1])
+            self.assertIn(kiosk.dj_state["playback"]["fpp_playlist"],
+                          start_playlist.call_args.args[0])
+            self.assertEqual(start_playlist.call_args.args[1], "normal")
+            with kiosk.lock:
+                kiosk.latest.update(
+                    status="playing", playlist=kiosk.dj_state["playback"]["fpp_playlist"],
+                    playlist_index=0)
+            transport = kiosk.dj_public_state()["transport"]
+            self.assertFalse(transport["has_previous"])
+            self.assertFalse(transport["has_next"])
+            with self.assertRaises(kiosk.DJError) as caught:
+                kiosk.dj_skip()
+            self.assertEqual(caught.exception.status, 409)
+
+    def test_show_and_sequence_playback(self):
+        with patch.object(kiosk, "fpp_sequence_names",
+                          return_value=["Carol.fseq", "Jingle.fseq", "Snow.fseq"]):
+            saved = kiosk.dj_save_show({
+                "name": "Show",
+                "steps": [
+                    {"sequence": "Carol.fseq", "repeats": 2},
+                    {"sequence": "Jingle.fseq", "repeats": 1},
+                ],
+                "repeat": False,
+            })
+            self.assertEqual(kiosk.load_dj_data()["shows"][0]["name"], "Show")
+            with self.assertRaises(kiosk.DJError) as caught:
+                kiosk.dj_save_show({
+                    "name": "Broken",
+                    "steps": [{"sequence": "Missing.fseq", "repeats": 1}],
+                    "repeat": False,
+                })
+            self.assertEqual(caught.exception.status, 400)
+            kiosk.enable_dj_mode()
+            with patch.object(kiosk, "fpp_write_playlist") as write_playlist, \
+                 patch.object(kiosk, "start_fpp_playlist") as start_playlist, \
+                 patch.object(kiosk, "fpp_delete_playlist") as delete_playlist:
+                kiosk.dj_play_show({"id": saved["id"]})
+                first_playlist = kiosk.dj_state["playback"]["fpp_playlist"]
+                entries = write_playlist.call_args.args[1]
+                self.assertEqual(
+                    [entry["sequenceName"] for entry in entries],
+                    ["Carol.fseq", "Carol.fseq", "Jingle.fseq"])
+                self.assertTrue(all(entry["type"] == "sequence" for entry in entries))
+                start_playlist.assert_called_once_with(first_playlist, "normal")
+                self.assertEqual(kiosk.dj_state["playback"]["kind"], "show")
+                self.assertEqual(kiosk.dj_state["playback"]["title"], "Show")
+
+                write_playlist.reset_mock()
+                kiosk.dj_play_sequence({"sequence": "Snow.fseq"})
+                second_playlist = kiosk.dj_state["playback"]["fpp_playlist"]
+                self.assertEqual(
+                    [entry["sequenceName"] for entry in write_playlist.call_args.args[1]],
+                    ["Snow.fseq"])
+                self.assertEqual(kiosk.dj_state["playback"]["kind"], "sequence")
+                self.assertEqual(kiosk.dj_state["playback"]["title"], "Snow")
+                self.assertEqual(
+                    [entry["sequenceName"] for entry in write_playlist.call_args.args[1]],
+                    ["Snow.fseq"])
+                delete_playlist.assert_called_with(first_playlist)
+                self.assertNotEqual(second_playlist, first_playlist)
+
+    def test_worker_is_suppressed_while_dj_mode_is_active(self):
+        kiosk.enable_dj_mode()
+        with kiosk.lock:
+            kiosk.queue.append({"playlist": "song_1", "mode": "normal"})
+
+        class StopWorker(Exception):
+            pass
+
+        with patch.object(kiosk, "dj_cleanup_stale_playlists"), \
+             patch.object(kiosk, "fpp_request", return_value=json.dumps({
+                 "status_name": "idle", "current_playlist": {}, "volume": 50})), \
+             patch.object(kiosk, "start_next_queued_playlist") as start_queue, \
+             patch.object(kiosk, "start_idle_playlist") as start_idle, \
+             patch.object(kiosk, "stop_fpp_playlist") as stop_playlist, \
+             patch.object(kiosk.time, "sleep", side_effect=[None, StopWorker()]):
+            with self.assertRaises(StopWorker):
+                kiosk.worker()
+        start_queue.assert_not_called()
+        start_idle.assert_not_called()
+        stop_playlist.assert_not_called()
+
+    def test_exit_stop_failure_leaves_pending_stop_for_worker(self):
+        with patch.object(kiosk, "fpp_audio_names", return_value=["a.mp3"]):
+            saved = kiosk.dj_save_playlist({
+                "name": "One", "tracks": ["a.mp3"], "repeat": False})
+        kiosk.enable_dj_mode()
+        with patch.object(kiosk, "fpp_audio_names", return_value=["a.mp3"]), \
+             patch.object(kiosk, "fpp_write_playlist"), \
+             patch.object(kiosk, "start_fpp_playlist"), \
+             patch.object(kiosk, "fpp_delete_playlist"):
+            kiosk.dj_play_audio({"id": saved["id"]})
+        generated = kiosk.dj_state["playback"]["fpp_playlist"]
+        with patch.object(kiosk, "stop_fpp_playlist", side_effect=OSError("offline")):
+            result = kiosk.disable_dj_mode(False)
+        self.assertIn("could not be stopped", result["warning"])
+        self.assertFalse(kiosk.dj_state["active"])
+        self.assertIsNone(kiosk.dj_state["playback"])
+        self.assertEqual(kiosk.dj_state["pending_stop"], generated)
+        self.assertEqual(kiosk.load_dj_data()["pending_stop"], generated)
+
+        class StopWorker(Exception):
+            pass
+
+        with patch.object(kiosk, "dj_cleanup_stale_playlists"), \
+             patch.object(kiosk, "fpp_request", return_value=json.dumps({
+                 "status_name": "playing",
+                 "current_playlist": {"playlist": generated, "index": 0},
+                 "volume": 50,
+             })), \
+             patch.object(kiosk, "stop_fpp_playlist") as stop_playlist, \
+             patch.object(kiosk, "fpp_delete_playlist") as delete_playlist, \
+             patch.object(kiosk.time, "sleep", side_effect=[None, StopWorker()]):
+            with self.assertRaises(StopWorker):
+                kiosk.worker()
+        stop_playlist.assert_called_once()
+        delete_playlist.assert_called_once_with(generated)
+        self.assertEqual(kiosk.dj_state["pending_stop"], "")
+        self.assertEqual(kiosk.load_dj_data()["pending_stop"], "")
+
+    def test_dj_http_login_library_and_token_scope(self):
+        status, raw = self.dj_request("GET", "/dj/api/state")
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(raw)["dj_mode"])
+        status, _ = self.dj_request("GET", "/dj/api/library")
+        self.assertEqual(status, 403)
+        status, data = self.dj_post("/dj/api/unlock", {"pin": "000000"})
+        self.assertEqual(status, 403)
+        self.assertFalse(data["ok"])
+
+        token = self.dj_token()
+        admin = self.admin_token()
+        status, _ = self.dj_request("GET", "/dj/api/library", token=admin)
+        self.assertEqual(status, 403)
+        status, _ = self.dj_post("/dj/api/mode/enable", token=admin)
+        self.assertEqual(status, 403)
+        with patch.object(kiosk, "fpp_sequence_names", return_value=["Carol.fseq"]), \
+             patch.object(kiosk, "fpp_list_media",
+                          return_value=["song.mp3", "clip.mp4", "other.fseq"]):
+            status, raw = self.dj_request("GET", "/dj/api/library", token=token)
+        self.assertEqual(status, 200)
+        data = json.loads(raw)
+        self.assertEqual(data["audio"], [{"name": "song.mp3", "label": "song"}])
+        self.assertEqual(data["sequences"], [{"name": "Carol.fseq", "label": "Carol"}])
+        self.assertEqual(data["playlists"], [])
+        self.assertEqual(data["shows"], [])
+        self.assertIsNone(data["fpp_error"])
+        status, data = self.dj_post("/dj/api/lock", token=token)
+        self.assertEqual(status, 200)
+        self.assertFalse(kiosk.token_ok(token, "dj"))
+
+    def test_dj_page_is_served_over_dj_listener(self):
+        status, raw = self.dj_request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"DJ Mode", raw)
+        status, raw = self.dj_request("GET", "/dj.html")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Kiosk Disabled", raw)
+
+    def test_enable_dj_mode_blocks_kiosk_and_recovery_choices(self):
+        admin = self.admin_token()
+        with kiosk.lock:
+            kiosk.queue.append({"playlist": "song_1", "mode": "normal"})
+        token = self.dj_token()
+        status, data = self.dj_post("/dj/api/mode/enable", token=token)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertTrue(kiosk.dj_mode_active())
+
+        status, data = self.kiosk_post("/api/request", {"playlist": "Lindsey_Stirling"})
+        self.assertEqual(status, 423)
+        self.assertTrue(data["dj_mode"])
+        self.assertEqual(len(kiosk.queue), 1)
+        status, data = self.kiosk_post("/api/volume", {"token": admin, "volume": 10})
+        self.assertEqual(status, 423)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        connection.request("GET", "/api/state")
+        response = connection.getresponse()
+        state_data = json.loads(response.read())
+        connection.close()
+        self.assertTrue(state_data["dj_mode"])
+
+        status, data = self.kiosk_post("/api/dj-recovery", {"pin": "573924"})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["pin_ok"])
+        self.assertEqual(data["queue_count"], 1)
+        self.assertTrue(kiosk.dj_mode_active())
+        status, data = self.kiosk_post(
+            "/api/dj-recovery", {"pin": "000000", "queue": "clear"})
+        self.assertEqual(status, 403)
+        self.assertTrue(kiosk.dj_mode_active())
+        self.assertEqual(len(kiosk.queue), 1)
+
+        status, data = self.kiosk_post(
+            "/api/dj-recovery", {"pin": "573924", "queue": "resume"})
+        self.assertEqual(status, 200)
+        self.assertFalse(kiosk.dj_mode_active())
+        self.assertEqual(len(kiosk.queue), 1)
+        self.assertFalse(kiosk.token_ok(token, "dj"))
+        status, data = self.kiosk_post(
+            "/api/request", {"playlist": "Lindsey_Stirling"})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(kiosk.queue), 2)
+
+        token = self.dj_token()
+        status, _ = self.dj_post("/dj/api/mode/enable", token=token)
+        self.assertEqual(status, 200)
+        status, data = self.dj_post("/dj/api/mode/disable", {}, token=token)
+        self.assertEqual(status, 400)
+        status, data = self.dj_post(
+            "/dj/api/mode/disable", {"queue": "clear"}, token=token)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["queue_cleared"])
+        self.assertFalse(kiosk.dj_mode_active())
+        self.assertEqual(len(kiosk.queue), 0)
+        self.assertTrue(kiosk.token_ok(token, "dj"))
+
+    def test_dj_exit_resume_preserves_guest_queue(self):
+        with kiosk.lock:
+            kiosk.queue[:] = ["song_1", "Christmas_Jazz_Vol_1"]
+        token = self.dj_token()
+        status, _ = self.dj_post("/dj/api/mode/enable", token=token)
+        self.assertEqual(status, 200)
+        status, data = self.dj_post(
+            "/dj/api/mode/disable", {"queue": "resume"}, token=token)
+        self.assertEqual(status, 200)
+        self.assertFalse(data["queue_cleared"])
+        self.assertFalse(kiosk.dj_mode_active())
+        self.assertEqual(list(kiosk.queue), ["song_1", "Christmas_Jazz_Vol_1"])
+
+    def test_dj_http_playlist_playback_and_volume(self):
+        token = self.dj_token()
+        with patch.object(kiosk, "fpp_audio_names", return_value=["a.mp3"]):
+            status, data = self.dj_post(
+                "/dj/api/playlists/save",
+                {"name": "Mix", "tracks": ["a.mp3"], "repeat": False}, token=token)
+        self.assertEqual(status, 200)
+        playlist = data["playlist"]
+        with patch.object(kiosk, "fpp_list_media", return_value=["a.mp3"]), \
+             patch.object(kiosk, "fpp_sequence_names", return_value=[]):
+            status, raw = self.dj_request("GET", "/dj/api/library", token=token)
+        library = json.loads(raw)
+        self.assertEqual([item["name"] for item in library["playlists"]], ["Mix"])
+        status, _ = self.dj_post("/dj/api/mode/enable", token=token)
+        self.assertEqual(status, 200)
+        with patch.object(kiosk, "fpp_audio_names", return_value=["a.mp3"]), \
+             patch.object(kiosk, "fpp_write_playlist") as write_playlist, \
+             patch.object(kiosk, "start_fpp_playlist") as start_playlist, \
+             patch.object(kiosk, "fpp_delete_playlist"):
+            status, data = self.dj_post(
+                "/dj/api/play/audio", {"id": playlist["id"]}, token=token)
+        self.assertEqual(status, 200)
+        write_playlist.assert_called_once()
+        start_playlist.assert_called_once()
+        status, raw = self.dj_request("GET", "/dj/api/state")
+        state_data = json.loads(raw)
+        self.assertEqual(state_data["playback"]["title"], "Mix")
+        self.assertTrue(state_data["transport"]["playing"])
+        with patch.object(kiosk, "stop_fpp_playlist") as stop_playlist:
+            status, data = self.dj_post("/dj/api/stop", token=token)
+        self.assertEqual(status, 200)
+        stop_playlist.assert_called_once()
+        with patch.object(kiosk, "set_fpp_volume") as set_volume:
+            status, data = self.dj_post("/dj/api/volume", {"volume": 150}, token=token)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["volume"], 100)
+        set_volume.assert_called_once_with(100)
+
+    def test_dj_http_upload_streams_and_validates(self):
+        token = self.dj_token()
+        uploaded = {}
+
+        def fake_upload(file_path, filename):
+            with open(file_path, "rb") as handle:
+                uploaded["content"] = handle.read()
+            uploaded["filename"] = filename
+
+        with patch.object(kiosk, "fpp_list_media",
+                          return_value=["Existing Song.mp3"]), \
+             patch.object(kiosk, "fpp_upload_audio", side_effect=fake_upload) as upload:
+            quoted = urllib.parse.quote("C:\\Music\\New Song!.MP3")
+            status, raw = self.dj_request(
+                "POST", "/dj/api/upload?filename=" + quoted, body=b"ID3audio",
+                token=token, headers={"Content-Type": "application/octet-stream"}, raw=True)
+            self.assertEqual(status, 200, raw)
+            data = json.loads(raw)
+            self.assertEqual(data["filename"], "New Song_.mp3")
+            upload.assert_called_once()
+            self.assertEqual(uploaded["filename"], "New Song_.mp3")
+            self.assertEqual(uploaded["content"], b"ID3audio")
+            upload.reset_mock()
+
+            for name, expected_status in (
+                    ("Existing Song.mp3", 409),
+                    ("bad.exe", 400),
+                    ("Existing Song.mp3", 409)):
+                status, raw = self.dj_request(
+                    "POST", "/dj/api/upload?filename=" + urllib.parse.quote(name),
+                    body=b"other", token=token,
+                    headers={"Content-Type": "application/octet-stream"}, raw=True)
+                self.assertEqual(status, expected_status)
+            upload.assert_not_called()
+
+            status, _ = self.dj_request(
+                "POST", "/dj/api/upload?filename=" + urllib.parse.quote("New.mp3"),
+                body=b"ID3", headers={"Content-Type": "application/octet-stream"}, raw=True)
+            self.assertEqual(status, 403)
+            with patch.object(kiosk, "DJ_MAX_AUDIO_BYTES", 3):
+                status, _ = self.dj_request(
+                    "POST", "/dj/api/upload?filename=" + urllib.parse.quote("Big.mp3"),
+                    body=b"12345", token=token,
+                    headers={"Content-Type": "application/octet-stream"}, raw=True)
+            self.assertEqual(status, 413)
+            upload.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
+

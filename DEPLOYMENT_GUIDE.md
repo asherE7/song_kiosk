@@ -1,6 +1,6 @@
 # Song Kiosk Deployment Guide
 
-This guide deploys the current local-only kiosk implementation to Raspberry Pi OS. The web server binds to `127.0.0.1:8080`; it is designed for Chromium running on the Pi and is not reachable from other LAN devices. FPP remains reachable over your LAN, so keep that network trusted.
+This guide deploys the Song Kiosk to Raspberry Pi OS. The kiosk web server binds only to `127.0.0.1:8080` for Chromium running on the Pi. A separate LAN DJ interface listens on `0.0.0.0:8081` by default (`DJ_HOST`/`DJ_PORT`) and requires the admin PIN; open `http://<pi-ip>:8081/` from a laptop on the same network. Both the Pi and FPP rely on a trusted local network; do not expose the DJ port to the public internet.
 
 For screenshots and WinSCP connection details, see [WINSCP_GUIDE.md](WINSCP_GUIDE.md). For desktop wallpaper and labwc autostart details, see [STARTUP_SPLASH.md](STARTUP_SPLASH.md). For the narrowly scoped sudo permission for reboot/shutdown controls, see [POWER_SETUP.md](POWER_SETUP.md).
 
@@ -16,7 +16,7 @@ sudo ./setup.sh
 
 If `curl` is unavailable, or you copied the file from Windows, transfer just `setup.sh` to the Pi and run `sudo bash setup.sh`.
 
-Choose **Install / Update** for a first-time install or update. The script downloads the current runtime files and, when the repository contains one, the latest copy of `setup.sh` from `asherE7/song_kiosk` branch `main`, verifies them, and installs them while preserving `/etc/songkiosk.env` and the saved kiosk JSON files on re-runs. It handles packages, the service, credentials, power/clock permissions, desktop autologin, the Chromium launcher, and the wallpaper. The downloaded `setup.sh` is installed in the kiosk directory and linked to `/usr/local/bin/kioskconfig`, so later you can run `sudo kioskconfig` from any directory and it reflects the newest downloaded version; if the archive has no `setup.sh`, the running copy is installed instead. Use `--ref` to install a different branch, tag, or commit (for example `sudo ./setup.sh --ref v1.6-stable install`) and `--repo` to use a fork. Commands that do not download (credentials, desktop, uninstall) work offline from the installed copy. The same script provides **Setup / Reconfigure** and **Uninstall** options, and accepts `install`, `setup credentials`, `setup repair`, `setup desktop`, and `uninstall` as direct commands. Run `./setup.sh --help` for all directions.
+Choose **Install / Update** for a first-time install or update. The script downloads the current runtime files and, when the repository contains one, the latest copy of `setup.sh` from `asherE7/song_kiosk` branch `main`, verifies them, and installs them while preserving `/etc/songkiosk.env` (including optional `DJ_HOST`, `DJ_PORT`, and `DJ_MAX_AUDIO_MB` overrides) and the saved kiosk JSON files, including `dj_data.json`, on re-runs. It handles packages, the service, credentials, power/clock permissions, desktop autologin, the Chromium launcher, and the wallpaper. The downloaded `setup.sh` is installed in the kiosk directory and linked to `/usr/local/bin/kioskconfig`, so later you can run `sudo kioskconfig` from any directory and it reflects the newest downloaded version; if the archive has no `setup.sh`, the running copy is installed instead. Use `--ref` to install a different branch, tag, or commit (for example `sudo ./setup.sh --ref v1.6-stable install`) and `--repo` to use a fork. Commands that do not download (credentials, desktop, uninstall) work offline from the installed copy. The same script provides **Setup / Reconfigure** and **Uninstall** options, and accepts `install`, `setup credentials`, `setup repair`, `setup desktop`, and `uninstall` as direct commands. Run `./setup.sh --help` for all directions.
 
 The manual steps below remain available for troubleshooting or a hand-built deployment.
 
@@ -57,9 +57,13 @@ TUYA_ACCESS_SECRET=your_tuya_access_secret
 TUYA_DEVICE_ID=your_smart_plug_device_id
 # Optional if the outlet reports multiple switch data points.
 TUYA_SWITCH_CODE=switch_1
+# Optional DJ interface overrides (defaults shown).
+# DJ_HOST=0.0.0.0
+# DJ_PORT=8081
+# DJ_MAX_AUDIO_MB=200
 ```
 
-Use your own six-digit PIN and the Tuya endpoint matching your cloud-project region. Tuya values are required for FPP smart-outlet controls; see [SONGKIOSK_GUIDE.md](SONGKIOSK_GUIDE.md#fpp-pi-and-tuya-smart-outlet) for Tuya cloud setup. Avoid extra spaces around `=`. Save, then restrict access:
+Use your own six-digit PIN and the Tuya endpoint matching your cloud-project region. Tuya values are required for FPP smart-outlet controls; see [SONGKIOSK_GUIDE.md](SONGKIOSK_GUIDE.md#fpp-pi-and-tuya-smart-outlet) for Tuya cloud setup. Avoid extra spaces around `=`. The DJ interface is enabled on `0.0.0.0:8081` by default; set `DJ_HOST=127.0.0.1` to keep it local, `DJ_PORT=0` to disable it, or another port if 8081 is taken (it cannot use the kiosk's 8080). If a firewall on the Pi filters LAN traffic, allow your DJ laptop to reach the DJ port, and never forward it from the internet. Save, then restrict access:
 
 ```sh
 sudo chown root:root /etc/songkiosk.env
@@ -74,6 +78,7 @@ The kiosk files belong in `/home/kiosk/songkiosk/`. Upload or overwrite the runt
 
 - `server.py`
 - `index.html`
+- `dj.html`
 - `startup.html`
 - `kiosk-start.sh`
 - `Site Logo Transparent 4.png`
@@ -88,6 +93,7 @@ sudo chown kiosk:kiosk /home/kiosk/songkiosk
 sudo chmod u+rwx /home/kiosk/songkiosk
 sudo chown kiosk:kiosk /home/kiosk/songkiosk/server.py \
   /home/kiosk/songkiosk/index.html \
+  /home/kiosk/songkiosk/dj.html \
   /home/kiosk/songkiosk/startup.html \
   /home/kiosk/songkiosk/kiosk-start.sh \
   '/home/kiosk/songkiosk/Site Logo Transparent 4.png'
@@ -138,13 +144,20 @@ It should print `200`. Confirm the server is listening on loopback, not all inte
 ss -ltn | grep ':8080'
 ```
 
-The local address should be `127.0.0.1:8080`. If the service fails, inspect its logs:
+The local address should be `127.0.0.1:8080`. Confirm the LAN DJ interface is also listening (default port 8081; skip if `DJ_PORT=0`):
+
+```sh
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/
+ss -ltn | grep ':8081'
+```
+
+The curl command should print `200`. The DJ listener is served by `DJHandler` and only exposes the DJ page and `/dj/*` API; the kiosk API stays loopback-only. If another device cannot reach `http://<pi-ip>:8081/`, check `DJ_HOST`, the Pi firewall, and that the laptop is on the same trusted LAN. If the service fails, inspect its logs:
 
 ```sh
 sudo journalctl -u songkiosk.service -n 80 --no-pager
 ```
 
-Common startup errors include missing `FPP_USERNAME`, `FPP_PASSWORD`, or `ADMIN_PIN`; a PIN with other than six ASCII digits; a known default PIN; or an incorrect `FPP_URL` in `/etc/songkiosk.env`. FPP outlet controls remain unavailable until the Tuya settings are correct and **Check Smart Outlet** succeeds.
+Common startup errors include missing `FPP_USERNAME`, `FPP_PASSWORD`, or `ADMIN_PIN`; a PIN with other than six ASCII digits; a known default PIN; an incorrect `FPP_URL` in `/etc/songkiosk.env`; or an invalid `DJ_PORT` (including one that collides with 8080). FPP outlet controls remain unavailable until the Tuya settings are correct and **Check Smart Outlet** succeeds.
 
 ## 4. Configure the desktop kiosk
 
@@ -167,8 +180,9 @@ On the Pi's touchscreen, verify:
 5. Admin unlock, volume, and queue controls work as expected. Sleep shows the animated Falcon Christmas screensaver and waking requires the admin PIN.
 6. Open Playlist Manager by tapping the Now playing panel, then Up next twice, then Now playing again, all within five seconds. Confirm a keypad digit updates its dot and Cancel closes the keypad; repeat the sequence, enter the admin PIN, then add/remove/reorder playlists and save. Confirm the home-screen buttons update and the arrangement remains after restarting the service.
 7. Kiosk-Pi reboot/shutdown controls require the sudoers setup in [POWER_SETUP.md](POWER_SETUP.md). FPP outlet controls require Tuya setup and a successful outlet check. Do not test any power action unless you intend to perform it; outlet actions also affect the bridge router.
+8. From a laptop on the LAN, open `http://<pi-ip>:8081/`, sign in with the admin PIN, and enable DJ Mode. Confirm the touchscreen shows **Kiosk Disabled** and guest requests are rejected while DJ Mode is active. Build/save an audio playlist (and optionally upload an audio file) and a light show, play them, and verify Prev/Next/Stop/volume. Exit DJ Mode from the laptop and verify the queue choice; repeat from the touchscreen by tapping **Kiosk Disabled**, entering the PIN, and choosing Resume or Clear. See [SONGKIOSK_GUIDE.md](SONGKIOSK_GUIDE.md#dj-mode-from-a-laptop) for the full DJ workflow.
 
-The playlist button selection and order are stored in `playlist_config.json`; do not overwrite this file when updating the kiosk. The queue and PIN lockout/session state are in memory. A service restart clears queued songs and active admin tokens. The kiosk is intentionally not accessible from phones or other LAN computers. FPP authentication currently uses HTTP Basic Auth over HTTP, so only use it on a trusted/isolated local network.
+The playlist button selection and order are stored in `playlist_config.json`; the idle lights playlist is stored in `lights_config.json`; DJ playlists, shows, and state are stored in `dj_data.json`. Do not overwrite these files when updating the kiosk. The queue, DJ runtime, and PIN lockout/session state are in memory. A service restart clears queued songs and active admin/DJ tokens, and restores DJ Mode if it was active. The kiosk API is not accessible from phones or other LAN computers; only the separate DJ listener is, and it requires the admin PIN. FPP authentication and the DJ interface currently use unencrypted HTTP, so only use them on a trusted/isolated local network.
 
 ## Updating an existing installation
 
@@ -185,7 +199,7 @@ If you update by hand instead:
 
 1. Keep the existing protected `/etc/songkiosk.env`; do not overwrite it with a project copy.
 2. Run the tests on the development machine.
-3. Transfer and overwrite `server.py`, `index.html`, `startup.html`, `kiosk-start.sh`, and the logo. Preserve the existing `playlist_config.json`; it contains the selected home-screen playlists and their order.
+3. Transfer and overwrite `server.py`, `index.html`, `dj.html`, `startup.html`, `kiosk-start.sh`, and the logo. Preserve the existing `playlist_config.json`, `lights_config.json`, `settings.json`, `admin_pin.json`, and `dj_data.json`; they contain the selected home-screen playlists, idle lights selection, admin settings, hashed PIN, and DJ playlists/shows/state.
 4. Reapply executable permission to `kiosk-start.sh` if necessary.
 5. Restart `songkiosk.service`, check its status and logs, then complete the smoke test above.
 6. Install the service unit and run `daemon-reload` only if `songkiosk.service` itself changed.
