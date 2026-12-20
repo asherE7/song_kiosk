@@ -1470,7 +1470,8 @@ class DJModeTests(unittest.TestCase):
                 })
             self.assertEqual(caught.exception.status, 400)
             kiosk.enable_dj_mode()
-            with patch.object(kiosk, "fpp_write_playlist") as write_playlist, \
+            with patch.object(kiosk, "dj_resolve_sequence_audio", return_value={}), \
+                 patch.object(kiosk, "fpp_write_playlist") as write_playlist, \
                  patch.object(kiosk, "start_fpp_playlist") as start_playlist, \
                  patch.object(kiosk, "fpp_delete_playlist") as delete_playlist:
                 kiosk.dj_play_show({"id": saved["id"]})
@@ -1497,6 +1498,125 @@ class DJModeTests(unittest.TestCase):
                     ["Snow.fseq"])
                 delete_playlist.assert_called_with(first_playlist)
                 self.assertNotEqual(second_playlist, first_playlist)
+
+    def test_sequence_audio_matching_prefers_embedded_media_and_mp3(self):
+        audio = ["Carol.flac", "Carol.mp3", "Carol_of_the_Bells.mp3", "Jingle.mp3"]
+        self.assertEqual(
+            kiosk._dj_sequence_media_name("Carol.fseq", "", audio), "Carol.mp3")
+        self.assertEqual(
+            kiosk._dj_sequence_media_name(
+                "Carol.fseq", "C:\\Music\\Carol_of_the_Bells!.mp3", audio),
+            "Carol_of_the_Bells.mp3")
+        self.assertEqual(
+            kiosk._dj_sequence_media_name(
+                "Carol.fseq", "C:\\Music\\Jingle.mp3", audio),
+            "Jingle.mp3")
+        self.assertIsNone(
+            kiosk._dj_sequence_media_name(
+                "Snow.fseq", "C:\\Music\\Missing.mp3", audio))
+
+    def test_dj_resolve_sequence_audio_uses_meta_and_name_fallback(self):
+        meta_calls = []
+
+        def fake_fpp_request(path):
+            meta_calls.append(path)
+            if path == "/api/sequence/Carol.fseq/meta":
+                return json.dumps({
+                    "variableHeaders": {"mf": "C:\\Music\\Carol_of_the_Bells.mp3"}})
+            if path == "/api/sequence/Jingle.fseq/meta":
+                return json.dumps({"Name": "Jingle.fseq"})
+            if path == "/api/sequence/Snow.fseq/meta":
+                raise OSError("meta unavailable")
+            if path == "/api/sequence/NoAudio.fseq/meta":
+                return json.dumps({})
+            raise AssertionError("Unexpected path " + path)
+
+        with patch.object(
+                kiosk, "fpp_audio_names",
+                return_value=["Carol_of_the_Bells.mp3", "Jingle.mp3", "Snow.wav"]), \
+             patch.object(kiosk, "fpp_request", side_effect=fake_fpp_request):
+            linked = kiosk.dj_resolve_sequence_audio([
+                "Carol.fseq", "Jingle.fseq", "Snow.fseq", "Carol.fseq",
+                "NoAudio.fseq"])
+        self.assertEqual(linked, {
+            "Carol.fseq": "Carol_of_the_Bells.mp3",
+            "Jingle.fseq": "Jingle.mp3",
+            "Snow.fseq": "Snow.wav",
+            "NoAudio.fseq": None,
+        })
+        self.assertEqual(meta_calls, [
+            "/api/sequence/Carol.fseq/meta",
+            "/api/sequence/Jingle.fseq/meta",
+            "/api/sequence/Snow.fseq/meta",
+            "/api/sequence/NoAudio.fseq/meta",
+        ])
+
+    def test_show_and_sequence_play_linked_audio(self):
+        with patch.object(kiosk, "fpp_sequence_names",
+                          return_value=["Carol.fseq", "Jingle.fseq", "Snow.fseq"]):
+            saved = kiosk.dj_save_show({
+                "name": "Audio Show",
+                "steps": [
+                    {"sequence": "Carol.fseq", "repeats": 2},
+                    {"sequence": "Jingle.fseq", "repeats": 1},
+                    {"sequence": "Snow.fseq", "repeats": 1},
+                ],
+                "repeat": False,
+            })
+        kiosk.enable_dj_mode()
+        linked = {"Carol.fseq": "Carol.mp3", "Jingle.fseq": None,
+                  "Snow.fseq": "Snow.wav"}
+        with patch.object(kiosk, "fpp_sequence_names",
+                          return_value=["Carol.fseq", "Jingle.fseq", "Snow.fseq"]), \
+             patch.object(kiosk, "dj_resolve_sequence_audio", return_value=linked), \
+             patch.object(kiosk, "fpp_write_playlist") as write_playlist, \
+             patch.object(kiosk, "start_fpp_playlist"), \
+             patch.object(kiosk, "fpp_delete_playlist"):
+            kiosk.dj_play_show({"id": saved["id"]})
+            entries = write_playlist.call_args.args[1]
+            self.assertEqual([entry["type"] for entry in entries],
+                             ["both", "both", "sequence", "both"])
+            self.assertEqual([entry["sequenceName"] for entry in entries],
+                             ["Carol.fseq", "Carol.fseq", "Jingle.fseq", "Snow.fseq"])
+            self.assertEqual([entry.get("mediaName") for entry in entries],
+                             ["Carol.mp3", "Carol.mp3", None, "Snow.wav"])
+            self.assertNotIn("mediaName", entries[2])
+            playback_entries = kiosk.dj_state["playback"]["entries"]
+            self.assertEqual(playback_entries[0]["media"], "Carol.mp3")
+            self.assertNotIn("media", playback_entries[2])
+            self.assertEqual(playback_entries[3]["media"], "Snow.wav")
+
+            write_playlist.reset_mock()
+            kiosk.dj_play_sequence({"sequence": "Snow.fseq"})
+            seq_entry = write_playlist.call_args.args[1][0]
+            self.assertEqual(seq_entry["type"], "both")
+            self.assertEqual(seq_entry["sequenceName"], "Snow.fseq")
+            self.assertEqual(seq_entry["mediaName"], "Snow.wav")
+            self.assertEqual(
+                kiosk.dj_state["playback"]["entries"][0]["media"], "Snow.wav")
+
+    def test_saved_playback_entry_media_validation(self):
+        loaded = kiosk.validate_dj_data(kiosk.default_dj_state())
+        valid_playback = {
+            "kind": "sequence", "source_id": None, "title": "Carol",
+            "fpp_playlist": "__songkiosk_dj_abc123",
+            "entries": [{"type": "sequence", "name": "Carol.fseq",
+                         "label": "Carol", "media": "Carol.mp3"}],
+            "run_order": [0], "repeat": False,
+        }
+        cleaned = kiosk.validate_dj_data(
+            dict(loaded, playback=valid_playback))
+        self.assertEqual(
+            cleaned["playback"]["entries"][0]["media"], "Carol.mp3")
+        for entries in (
+            [{"type": "sequence", "name": "Carol.fseq", "label": "Carol",
+              "media": "../Carol.mp3"}],
+            [{"type": "media", "name": "Carol.mp3", "label": "Carol",
+              "media": "Carol.mp3"}],
+        ):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                kiosk.validate_dj_data(dict(loaded, playback=dict(
+                    valid_playback, entries=entries)))
 
     def test_worker_is_suppressed_while_dj_mode_is_active(self):
         kiosk.enable_dj_mode()
@@ -1569,7 +1689,8 @@ class DJModeTests(unittest.TestCase):
         kiosk.apply_lights_config({"idle_playlist": "idle_show"})
         with patch.object(kiosk, "fpp_sequence_names", return_value=["Carol.fseq"]):
             kiosk.enable_dj_mode()
-            with patch.object(kiosk, "fpp_write_playlist"), \
+            with patch.object(kiosk, "dj_resolve_sequence_audio", return_value={}), \
+                 patch.object(kiosk, "fpp_write_playlist"), \
                  patch.object(kiosk, "start_fpp_playlist"), \
                  patch.object(kiosk, "fpp_delete_playlist"):
                 kiosk.dj_play_sequence({"sequence": "Carol.fseq"})
@@ -1601,7 +1722,8 @@ class DJModeTests(unittest.TestCase):
         kiosk.apply_lights_config({"idle_playlist": "idle_show"})
         with patch.object(kiosk, "fpp_sequence_names", return_value=["Carol.fseq"]):
             kiosk.enable_dj_mode()
-            with patch.object(kiosk, "fpp_write_playlist"), \
+            with patch.object(kiosk, "dj_resolve_sequence_audio", return_value={}), \
+                 patch.object(kiosk, "fpp_write_playlist"), \
                  patch.object(kiosk, "start_fpp_playlist"), \
                  patch.object(kiosk, "fpp_delete_playlist"):
                 kiosk.dj_play_sequence({"sequence": "Carol.fseq"})
@@ -1635,6 +1757,7 @@ class DJModeTests(unittest.TestCase):
         kiosk.enable_dj_mode()
         order = []
         with patch.object(kiosk, "fpp_sequence_names", return_value=["Carol.fseq"]), \
+             patch.object(kiosk, "dj_resolve_sequence_audio", return_value={}), \
              patch.object(kiosk, "fpp_write_playlist"), \
              patch.object(kiosk, "stop_fpp_playlist",
                           side_effect=lambda: order.append("stop")), \

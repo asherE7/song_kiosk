@@ -830,15 +830,27 @@ def validate_dj_data(value):
             raise ValueError("Saved playback entries are invalid.")
         cleaned_entries = []
         for entry in entries:
-            if (not isinstance(entry, dict) or set(entry) != {"type", "name", "label"} or
-                    entry["type"] not in ("media", "sequence") or
-                    not isinstance(entry["name"], str) or not entry["name"] or
+            if (not isinstance(entry, dict) or
+                    entry.get("type") not in ("media", "sequence") or
+                    not isinstance(entry.get("name"), str) or not entry["name"] or
                     len(entry["name"]) > 255 or "/" in entry["name"] or "\\" in entry["name"] or
-                    not isinstance(entry["label"], str) or not entry["label"] or
+                    not isinstance(entry.get("label"), str) or not entry["label"] or
                     len(entry["label"]) > 255):
                 raise ValueError("Saved playback entries are invalid.")
-            cleaned_entries.append({"type": entry["type"], "name": entry["name"],
-                                    "label": entry["label"]})
+            allowed_keys = {"type", "name", "label"}
+            if entry["type"] == "sequence":
+                allowed_keys.add("media")
+            if not {"type", "name", "label"}.issubset(entry) or set(entry) - allowed_keys:
+                raise ValueError("Saved playback entries are invalid.")
+            cleaned = {"type": entry["type"], "name": entry["name"],
+                       "label": entry["label"]}
+            if "media" in entry:
+                media = entry["media"]
+                if (not isinstance(media, str) or not media or len(media) > 255 or
+                        "/" in media or "\\" in media):
+                    raise ValueError("Saved playback entries are invalid.")
+                cleaned["media"] = media
+            cleaned_entries.append(cleaned)
         run_order = playback["run_order"]
         if (not isinstance(run_order, list) or not 1 <= len(run_order) <= len(cleaned_entries) or
                 any(isinstance(index, bool) or not isinstance(index, int) or
@@ -1412,6 +1424,83 @@ def strip_sequence_extension(name):
     return base
 
 
+def _dj_media_base_name(name):
+    return os.path.splitext(name)[0]
+
+
+def _dj_clean_media_name(name):
+    return re.sub(r"[^A-Za-z0-9_ \t\n\x0b\f\r\-~,;\[\]().]", "", name)
+
+
+def _dj_sequence_media_name(sequence, mf, audio_names):
+    """Pick the audio file linked to a sequence the way FPP does.
+
+    The sequence's mf (media filename) header is preferred, then a file with
+    the same base name as the sequence. FPP compares names case-sensitively.
+    """
+    mf_leaf = ""
+    if isinstance(mf, str):
+        mf_leaf = mf.replace("\\", "/").rsplit("/", 1)[-1]
+    bases = []
+    if mf_leaf:
+        clean = _dj_clean_media_name(mf_leaf)
+        if mf_leaf in audio_names:
+            return mf_leaf
+        if clean and clean in audio_names:
+            return clean
+        bases.extend((_dj_media_base_name(mf_leaf),
+                      _dj_media_base_name(clean)))
+    bases.append(_dj_media_base_name(sequence))
+    seen_bases = set()
+    for base in bases:
+        if not base or base in seen_bases:
+            continue
+        seen_bases.add(base)
+        found = [
+            name for name in audio_names
+            if (_dj_media_base_name(name) == base and
+                os.path.splitext(name)[1].lower() in DJ_AUDIO_EXTENSIONS)
+        ]
+        if found:
+            found.sort(key=lambda name: (
+                0 if os.path.splitext(name)[1].lower() == ".mp3" else 1,
+                name))
+            return found[0]
+    return None
+
+
+def dj_resolve_sequence_audio(sequences):
+    """Map each unique sequence name to its linked audio file, if any."""
+    unique = []
+    for sequence in sequences:
+        if sequence and sequence not in unique:
+            unique.append(sequence)
+    if not unique:
+        return {}
+    try:
+        audio_names = fpp_audio_names()
+    except (OSError, ValueError, TimeoutError, FppAPIError, urllib.error.URLError) as exc:
+        print("DJ linked audio list error:", exc, flush=True)
+        return {sequence: None for sequence in unique}
+    if not audio_names:
+        return {sequence: None for sequence in unique}
+    linked = {}
+    for sequence in unique:
+        mf = ""
+        meta_path = "/api/sequence/" + urllib.parse.quote(sequence, safe="") + "/meta"
+        try:
+            meta = json.loads(fpp_request(meta_path))
+        except (OSError, ValueError, TimeoutError, FppAPIError,
+                urllib.error.URLError):
+            meta = None
+        if isinstance(meta, dict):
+            headers = meta.get("variableHeaders")
+            if isinstance(headers, dict) and isinstance(headers.get("mf"), str):
+                mf = headers["mf"]
+        linked[sequence] = _dj_sequence_media_name(sequence, mf, audio_names)
+    return linked
+
+
 def dj_mode_active():
     with dj_lock:
         return dj_state["active"]
@@ -1878,6 +1967,12 @@ def _dj_start_program_locked(kind, title, source_id, entries, start_index, repea
                 "type": "media", "enabled": 1, "playOnce": 0,
                 "mediaName": entry["name"], "duration": 0,
             })
+        elif entry.get("media"):
+            fpp_entries.append({
+                "type": "both", "enabled": 1, "playOnce": 0,
+                "sequenceName": entry["name"], "mediaName": entry["media"],
+                "duration": 0,
+            })
         else:
             fpp_entries.append({
                 "type": "sequence", "enabled": 1, "playOnce": 0,
@@ -1974,13 +2069,19 @@ def dj_play_show(payload):
         if not show["steps"]:
             raise DJError("Add sequences before playing this show.", 400)
         _dj_sequence_existence([step["sequence"] for step in show["steps"]])
+        linked = dj_resolve_sequence_audio(
+            [step["sequence"] for step in show["steps"]])
         entries = []
         for step in show["steps"]:
             for _ in range(step["repeats"]):
-                entries.append({
+                entry = {
                     "type": "sequence", "name": step["sequence"],
                     "label": strip_sequence_extension(step["sequence"]),
-                })
+                }
+                media = linked.get(step["sequence"])
+                if media:
+                    entry["media"] = media
+                entries.append(entry)
         _dj_start_program_locked(
             "show", show["name"], show["id"], entries, 0, bool(show["repeat"]))
         return "Playing show: " + show["name"]
@@ -1994,8 +2095,12 @@ def dj_play_sequence(payload):
     with dj_control_lock:
         _dj_require_active()
         _dj_sequence_existence([sequence])
-        entries = [{"type": "sequence", "name": sequence,
-                    "label": strip_sequence_extension(sequence)}]
+        media = dj_resolve_sequence_audio([sequence]).get(sequence)
+        entry = {"type": "sequence", "name": sequence,
+                 "label": strip_sequence_extension(sequence)}
+        if media:
+            entry["media"] = media
+        entries = [entry]
         _dj_start_program_locked("sequence", entries[0]["label"], None, entries, 0, False)
         return "Playing sequence: " + entries[0]["label"]
 
