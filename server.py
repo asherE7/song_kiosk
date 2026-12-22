@@ -2528,18 +2528,22 @@ def _dj_update_background_playback(playback, background, status_json, now):
     if slot is not None:
         elapsed_value = to_float(slot.get("secondsElapsed"))
         remaining_value = to_float(slot.get("secondsRemaining"))
-        total_value = to_float(slot.get("secondsTotal"))
+        minutes_value = to_float(slot.get("minutesTotal"))
+        seconds_value = to_float(slot.get("secondsTotal"))
         if elapsed_value is not None and elapsed_value > 0:
             slot_elapsed = elapsed_value
         if remaining_value is not None and remaining_value > 0:
             slot_remaining = remaining_value
-        if total_value is not None and total_value > 0:
-            slot_total = total_value
+        if (minutes_value is not None and minutes_value >= 0 and
+                seconds_value is not None and seconds_value >= 0):
+            total_value = minutes_value * 60 + seconds_value
+            if total_value > 0:
+                slot_total = total_value
         if duration is None:
-            if slot_total is not None:
-                duration = slot_total
-            elif slot_elapsed is not None and slot_remaining is not None:
+            if slot_elapsed is not None and slot_remaining is not None:
                 duration = slot_elapsed + slot_remaining
+            elif slot_total is not None:
+                duration = slot_total
     if duration is None and now >= duration_retry_at:
         try:
             duration = fpp_media_duration(media)

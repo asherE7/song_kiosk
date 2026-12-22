@@ -2039,6 +2039,150 @@ class DJModeTests(unittest.TestCase):
         self.assertEqual(kiosk.dj_runtime["background"]["position"], 1)
         self.assertEqual(kiosk.dj_runtime["background"]["media"], "b.mp3")
 
+    def test_audio_background_worker_keeps_long_track_until_full_duration(self):
+        kiosk.apply_lights_config({"idle_playlist": "idle_show"})
+        with patch.object(kiosk, "fpp_audio_names", return_value=["long.mp3"]):
+            saved = kiosk.dj_save_playlist({
+                "name": "Long", "tracks": ["long.mp3"], "repeat": False})
+        kiosk.enable_dj_mode()
+        with patch.object(kiosk, "fpp_audio_names", return_value=["long.mp3"]), \
+             patch.object(kiosk, "start_fpp_playlist"), \
+             patch.object(kiosk, "fpp_stop_background_media"), \
+             patch.object(kiosk, "fpp_play_background_media"):
+            kiosk.dj_play_audio({"id": saved["id"]})
+
+        class StopWorker(Exception):
+            pass
+
+        def status_json(elapsed, remaining):
+            return json.dumps({
+                "status_name": "playing",
+                "current_playlist": {"playlist": "idle_show", "index": 0},
+                "volume": 50,
+                "streamSlots": [{
+                    "slot": 1, "status": "playing",
+                    "mediaFilename": "long.mp3",
+                    "secondsElapsed": elapsed, "secondsRemaining": remaining,
+                    "minutesTotal": 3, "secondsTotal": 40,
+                    "isBackground": False,
+                }],
+            })
+
+        snapshots = []
+
+        def worker_status(path):
+            background = kiosk.dj_runtime.get("background") or {}
+            snapshots.append((
+                background.get("duration"), background.get("elapsed"),
+                kiosk.dj_state["playback"] is not None))
+            if len(snapshots) == 1:
+                return status_json(41, 179)
+            return status_json(221, 0)
+
+        with patch.object(kiosk, "dj_cleanup_stale_playlists"), \
+             patch.object(kiosk, "fpp_request", side_effect=worker_status), \
+             patch.object(kiosk, "fpp_media_duration") as duration, \
+             patch.object(kiosk, "fpp_stop_background_media") as stop_media, \
+             patch.object(kiosk, "fpp_play_background_media") as play_media, \
+             patch.object(kiosk, "start_idle_playlist") as start_idle, \
+             patch.object(kiosk.time, "sleep",
+                          side_effect=[None, None, StopWorker()]):
+            with self.assertRaises(StopWorker):
+                kiosk.worker()
+        self.assertEqual(snapshots[1], (220.0, 41.0, True))
+        duration.assert_not_called()
+        start_idle.assert_not_called()
+        play_media.assert_not_called()
+        stop_media.assert_called_once()
+        self.assertIsNone(kiosk.dj_state["playback"])
+        self.assertIsNone(kiosk.dj_runtime["background"])
+
+    def test_audio_background_worker_uses_minutes_and_seconds_total(self):
+        kiosk.apply_lights_config({"idle_playlist": "idle_show"})
+        with patch.object(kiosk, "fpp_audio_names", return_value=["long.mp3"]):
+            saved = kiosk.dj_save_playlist({
+                "name": "Long", "tracks": ["long.mp3"], "repeat": False})
+        kiosk.enable_dj_mode()
+        with patch.object(kiosk, "fpp_audio_names", return_value=["long.mp3"]), \
+             patch.object(kiosk, "start_fpp_playlist"), \
+             patch.object(kiosk, "fpp_stop_background_media"), \
+             patch.object(kiosk, "fpp_play_background_media"):
+            kiosk.dj_play_audio({"id": saved["id"]})
+        with kiosk.dj_lock:
+            kiosk.dj_runtime["background"]["started_at"] = time.monotonic() - 41.0
+
+        class StopWorker(Exception):
+            pass
+
+        status_json = json.dumps({
+            "status_name": "playing",
+            "current_playlist": {"playlist": "idle_show", "index": 0},
+            "volume": 50,
+            "streamSlots": [{
+                "slot": 1, "status": "playing", "mediaFilename": "long.mp3",
+                "minutesTotal": 3, "secondsTotal": 40,
+                "isBackground": False,
+            }],
+        })
+        with patch.object(kiosk, "dj_cleanup_stale_playlists"), \
+             patch.object(kiosk, "fpp_request", return_value=status_json), \
+             patch.object(kiosk, "fpp_media_duration") as duration, \
+             patch.object(kiosk, "fpp_stop_background_media") as stop_media, \
+             patch.object(kiosk, "fpp_play_background_media") as play_media, \
+             patch.object(kiosk, "start_idle_playlist") as start_idle, \
+             patch.object(kiosk.time, "sleep", side_effect=[None, StopWorker()]):
+            with self.assertRaises(StopWorker):
+                kiosk.worker()
+        duration.assert_not_called()
+        start_idle.assert_not_called()
+        stop_media.assert_not_called()
+        play_media.assert_not_called()
+        background = kiosk.dj_runtime["background"]
+        self.assertEqual(background["duration"], 220.0)
+        self.assertGreater(background["elapsed"], 40.0)
+        self.assertLess(background["remaining"], 180.0)
+        self.assertEqual(kiosk.dj_state["playback"]["title"], "Long")
+
+    def test_audio_background_worker_seconds_total_alone_uses_duration_api(self):
+        kiosk.apply_lights_config({"idle_playlist": "idle_show"})
+        with patch.object(kiosk, "fpp_audio_names", return_value=["long.mp3"]):
+            saved = kiosk.dj_save_playlist({
+                "name": "Long", "tracks": ["long.mp3"], "repeat": False})
+        kiosk.enable_dj_mode()
+        with patch.object(kiosk, "fpp_audio_names", return_value=["long.mp3"]), \
+             patch.object(kiosk, "start_fpp_playlist"), \
+             patch.object(kiosk, "fpp_stop_background_media"), \
+             patch.object(kiosk, "fpp_play_background_media"):
+            kiosk.dj_play_audio({"id": saved["id"]})
+
+        class StopWorker(Exception):
+            pass
+
+        status_json = json.dumps({
+            "status_name": "playing",
+            "current_playlist": {"playlist": "idle_show", "index": 0},
+            "volume": 50,
+            "streamSlots": [{
+                "slot": 1, "status": "playing", "mediaFilename": "long.mp3",
+                "secondsTotal": 40, "isBackground": False,
+            }],
+        })
+        with patch.object(kiosk, "dj_cleanup_stale_playlists"), \
+             patch.object(kiosk, "fpp_request", return_value=status_json), \
+             patch.object(kiosk, "fpp_media_duration", return_value=220.0) as duration, \
+             patch.object(kiosk, "fpp_stop_background_media") as stop_media, \
+             patch.object(kiosk, "fpp_play_background_media") as play_media, \
+             patch.object(kiosk, "start_idle_playlist") as start_idle, \
+             patch.object(kiosk.time, "sleep", side_effect=[None, StopWorker()]):
+            with self.assertRaises(StopWorker):
+                kiosk.worker()
+        duration.assert_called_once_with("long.mp3")
+        start_idle.assert_not_called()
+        stop_media.assert_not_called()
+        play_media.assert_not_called()
+        self.assertEqual(kiosk.dj_runtime["background"]["duration"], 220.0)
+        self.assertEqual(kiosk.dj_state["playback"]["title"], "Long")
+
     def test_exit_dj_mode_stops_background_audio_and_keeps_idle_lights(self):
         kiosk.apply_lights_config({"idle_playlist": "idle_show"})
         with patch.object(kiosk, "fpp_audio_names", return_value=["a.mp3"]):
