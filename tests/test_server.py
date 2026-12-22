@@ -1419,6 +1419,194 @@ class DJModeTests(unittest.TestCase):
             self.assertIsNone(kiosk.load_dj_data()["playback"])
             delete_playlist.assert_called_with(third_playlist)
 
+    def test_audio_playlist_pause_and_resume_preserve_position(self):
+        with patch.object(kiosk, "fpp_audio_names",
+                          return_value=["a.mp3", "b.mp3", "c.mp3"]):
+            saved = kiosk.dj_save_playlist({
+                "name": "Mix", "tracks": ["a.mp3", "b.mp3", "c.mp3"], "repeat": True})
+        kiosk.enable_dj_mode()
+        with patch.object(kiosk, "fpp_audio_names",
+                          return_value=["a.mp3", "b.mp3", "c.mp3"]), \
+             patch.object(kiosk, "fpp_write_playlist"), \
+             patch.object(kiosk, "start_fpp_playlist"), \
+             patch.object(kiosk, "fpp_delete_playlist"):
+            kiosk.dj_play_audio({"id": saved["id"], "start_index": 1})
+        playlist_name = kiosk.dj_state["playback"]["fpp_playlist"]
+        with kiosk.lock:
+            kiosk.latest.update(
+                status="playing", playlist=playlist_name, playlist_index=1,
+                seconds_elapsed=12, seconds_remaining=30)
+
+        with patch.object(kiosk, "fpp_pause_playlist") as pause_playlist:
+            self.assertEqual(kiosk.dj_pause_playback(), "Playback paused")
+            pause_playlist.assert_called_once_with()
+            with patch.object(kiosk, "fpp_delete_playlist") as delete_playlist, \
+                 patch.object(kiosk, "start_fpp_playlist") as start_playlist, \
+                 patch.object(kiosk, "fpp_write_playlist") as write_playlist:
+                self.assertEqual(kiosk.dj_pause_playback(), "Playback already paused")
+            pause_playlist.assert_called_once_with()
+            delete_playlist.assert_not_called()
+            start_playlist.assert_not_called()
+            write_playlist.assert_not_called()
+
+        transport = kiosk.dj_public_state()["transport"]
+        self.assertFalse(transport["playing"])
+        self.assertTrue(transport["paused"])
+        self.assertEqual(transport["current_index"], 2)
+        self.assertEqual(transport["seconds_elapsed"], 12)
+        self.assertEqual(kiosk.dj_state["playback"]["fpp_playlist"], playlist_name)
+        with self.assertRaises(kiosk.DJError) as caught:
+            kiosk.dj_skip()
+        self.assertEqual(caught.exception.status, 409)
+
+        with patch.object(kiosk, "fpp_resume_playlist") as resume_playlist:
+            self.assertEqual(kiosk.dj_resume_playback(), "Playback resumed")
+            resume_playlist.assert_called_once_with()
+            self.assertEqual(kiosk.dj_resume_playback(), "Playback is already playing")
+            resume_playlist.assert_called_once_with()
+        transport = kiosk.dj_public_state()["transport"]
+        self.assertTrue(transport["playing"])
+        self.assertFalse(transport["paused"])
+        self.assertEqual(transport["current_index"], 2)
+        self.assertEqual(kiosk.dj_state["playback"]["fpp_playlist"], playlist_name)
+
+        with patch.object(kiosk, "fpp_pause_playlist", side_effect=OSError("offline")):
+            with self.assertRaises(kiosk.DJError) as caught:
+                kiosk.dj_pause_playback()
+        self.assertEqual(caught.exception.status, 502)
+        transport = kiosk.dj_public_state()["transport"]
+        self.assertTrue(transport["playing"])
+        self.assertFalse(transport["paused"])
+
+        with patch.object(kiosk, "fpp_pause_playlist"):
+            kiosk.dj_pause_playback()
+        with patch.object(kiosk, "stop_fpp_playlist") as stop_playlist, \
+             patch.object(kiosk, "fpp_delete_playlist") as delete_playlist:
+            self.assertEqual(kiosk.dj_stop_playback(), "Playback stopped")
+        stop_playlist.assert_called_once_with()
+        delete_playlist.assert_called_once_with(playlist_name)
+        self.assertIsNone(kiosk.dj_state["playback"])
+        self.assertFalse(kiosk.dj_public_state()["transport"]["paused"])
+
+    def test_fpp_pause_and_resume_commands(self):
+        with patch.object(kiosk, "fpp_request", return_value="") as request:
+            kiosk.fpp_pause_playlist()
+            kiosk.fpp_resume_playlist()
+        self.assertEqual(
+            [call.args[0] for call in request.call_args_list],
+            ["/api/command/Pause%20Playlist", "/api/command/Resume%20Playlist"])
+
+    def test_background_audio_pause_freezes_timing_and_skips_advance(self):
+        kiosk.apply_lights_config({"idle_playlist": "idle_show"})
+        with patch.object(kiosk, "fpp_audio_names",
+                          return_value=["a.mp3", "b.mp3"]):
+            saved = kiosk.dj_save_playlist({
+                "name": "Mix", "tracks": ["a.mp3", "b.mp3"], "repeat": True})
+        kiosk.enable_dj_mode()
+        with patch.object(kiosk, "fpp_audio_names",
+                          return_value=["a.mp3", "b.mp3"]), \
+             patch.object(kiosk, "start_fpp_playlist"), \
+             patch.object(kiosk, "fpp_stop_background_media"), \
+             patch.object(kiosk, "fpp_play_background_media") as play_media:
+            kiosk.dj_play_audio({"id": saved["id"]})
+        play_media.reset_mock()
+        with kiosk.dj_lock:
+            kiosk.dj_runtime["background"].update(
+                duration=10.0, started_at=time.monotonic() - 6.0)
+        with patch.object(kiosk, "fpp_pause_playlist") as pause_playlist:
+            kiosk.dj_pause_playback()
+        pause_playlist.assert_called_once_with()
+        background = kiosk.dj_runtime["background"]
+        self.assertIn("paused_at", background)
+        self.assertGreaterEqual(background["elapsed"], 5.0)
+        self.assertLessEqual(background["elapsed"], 8.0)
+        frozen_elapsed = background["elapsed"]
+        frozen_paused_at = background["paused_at"]
+
+        class StopWorker(Exception):
+            pass
+
+        paused_status = json.dumps({
+            "status_name": "paused",
+            "current_playlist": {"playlist": "idle_show", "index": 0},
+            "volume": 50,
+        })
+        with patch.object(kiosk, "dj_cleanup_stale_playlists"), \
+             patch.object(kiosk, "fpp_request", return_value=paused_status), \
+             patch.object(kiosk, "fpp_media_duration") as duration, \
+             patch.object(kiosk, "fpp_stop_background_media") as stop_media, \
+             patch.object(kiosk, "fpp_play_background_media") as play_media, \
+             patch.object(kiosk, "start_idle_playlist") as start_idle, \
+             patch.object(kiosk.time, "sleep", side_effect=[None, StopWorker()]):
+            with self.assertRaises(StopWorker):
+                kiosk.worker()
+        duration.assert_not_called()
+        stop_media.assert_not_called()
+        play_media.assert_not_called()
+        start_idle.assert_not_called()
+        background = kiosk.dj_runtime["background"]
+        self.assertEqual(background["elapsed"], frozen_elapsed)
+        self.assertEqual(background["paused_at"], frozen_paused_at)
+        self.assertEqual(kiosk.dj_state["playback"]["title"], "Mix")
+        transport = kiosk.dj_public_state()["transport"]
+        self.assertTrue(transport["paused"])
+        self.assertFalse(transport["playing"])
+        self.assertEqual(transport["current_index"], 0)
+
+        with kiosk.dj_lock:
+            kiosk.dj_runtime["background"]["paused_at"] = time.monotonic() - 30.0
+        with patch.object(kiosk, "fpp_resume_playlist") as resume_playlist, \
+             patch.object(kiosk, "fpp_play_background_media") as play_media, \
+             patch.object(kiosk, "fpp_stop_background_media") as stop_media:
+            self.assertEqual(kiosk.dj_resume_playback(), "Playback resumed")
+        resume_playlist.assert_called_once_with()
+        play_media.assert_not_called()
+        stop_media.assert_not_called()
+        background = kiosk.dj_runtime["background"]
+        self.assertNotIn("paused_at", background)
+        self.assertAlmostEqual(time.monotonic() - background["started_at"],
+                               frozen_elapsed, delta=1.5)
+        transport = kiosk.dj_public_state()["transport"]
+        self.assertTrue(transport["playing"])
+        self.assertFalse(transport["paused"])
+
+    def test_stop_and_exit_paused_background_audio_resume_idle_lights(self):
+        kiosk.apply_lights_config({"idle_playlist": "idle_show"})
+        with patch.object(kiosk, "fpp_audio_names", return_value=["a.mp3"]):
+            saved = kiosk.dj_save_playlist({
+                "name": "One", "tracks": ["a.mp3"], "repeat": False})
+        kiosk.enable_dj_mode()
+        with patch.object(kiosk, "fpp_audio_names", return_value=["a.mp3"]), \
+             patch.object(kiosk, "start_fpp_playlist"), \
+             patch.object(kiosk, "fpp_stop_background_media"), \
+             patch.object(kiosk, "fpp_play_background_media"):
+            kiosk.dj_play_audio({"id": saved["id"]})
+        with patch.object(kiosk, "fpp_pause_playlist"):
+            kiosk.dj_pause_playback()
+        with patch.object(kiosk, "fpp_stop_background_media") as stop_media, \
+             patch.object(kiosk, "fpp_resume_playlist") as resume_playlist:
+            self.assertEqual(kiosk.dj_stop_playback(), "Playback stopped")
+        stop_media.assert_called_once_with()
+        resume_playlist.assert_called_once_with()
+        self.assertIsNone(kiosk.dj_state["playback"])
+        self.assertEqual(kiosk.latest["status"], "playing")
+        self.assertEqual(kiosk.latest["playlist"], "idle_show")
+
+        with patch.object(kiosk, "fpp_audio_names", return_value=["a.mp3"]), \
+             patch.object(kiosk, "start_fpp_playlist"), \
+             patch.object(kiosk, "fpp_stop_background_media"), \
+             patch.object(kiosk, "fpp_play_background_media"):
+            kiosk.dj_play_audio({"id": saved["id"]})
+        with patch.object(kiosk, "fpp_pause_playlist"):
+            kiosk.dj_pause_playback()
+        with patch.object(kiosk, "fpp_stop_background_media") as stop_media, \
+             patch.object(kiosk, "fpp_resume_playlist") as resume_playlist:
+            result = kiosk.disable_dj_mode(False)
+        self.assertIsNone(result["warning"])
+        stop_media.assert_called_once_with()
+        resume_playlist.assert_called_once_with()
+        self.assertFalse(kiosk.dj_state["active"])
+
     def test_non_repeat_audio_playlist_stops_at_end(self):
         with patch.object(kiosk, "fpp_audio_names",
                           return_value=["a.mp3", "b.mp3"]):
@@ -2408,6 +2596,24 @@ class DJModeTests(unittest.TestCase):
         state_data = json.loads(raw)
         self.assertEqual(state_data["playback"]["title"], "Mix")
         self.assertTrue(state_data["transport"]["playing"])
+        self.assertFalse(state_data["transport"]["paused"])
+        with patch.object(kiosk, "fpp_pause_playlist") as pause_playlist:
+            status, data = self.dj_post("/dj/api/pause", token=token)
+        self.assertEqual(status, 200)
+        pause_playlist.assert_called_once_with()
+        status, raw = self.dj_request("GET", "/dj/api/state")
+        state_data = json.loads(raw)
+        self.assertFalse(state_data["transport"]["playing"])
+        self.assertTrue(state_data["transport"]["paused"])
+        self.assertEqual(state_data["playback"]["title"], "Mix")
+        with patch.object(kiosk, "fpp_resume_playlist") as resume_playlist:
+            status, data = self.dj_post("/dj/api/resume", token=token)
+        self.assertEqual(status, 200)
+        resume_playlist.assert_called_once_with()
+        status, raw = self.dj_request("GET", "/dj/api/state")
+        state_data = json.loads(raw)
+        self.assertTrue(state_data["transport"]["playing"])
+        self.assertFalse(state_data["transport"]["paused"])
         with patch.object(kiosk, "stop_fpp_playlist") as stop_playlist:
             status, data = self.dj_post("/dj/api/stop", token=token)
         self.assertEqual(status, 200)

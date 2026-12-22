@@ -508,6 +508,7 @@
       </div>
       <div class="transport-controls">
         <button id="prevBtn" class="btn" type="button" title="Previous item">Prev</button>
+        <button id="pauseBtn" class="btn" type="button" title="Pause playback" disabled>Pause</button>
         <button id="stopBtn" class="btn" type="button" title="Stop playback">Stop</button>
         <button id="nextBtn" class="btn" type="button" title="Next item">Next</button>
       </div>
@@ -547,8 +548,8 @@
     volume_min: 0, volume_max: 100, volume_step: 5,
     kiosk_queue_count: 0, kiosk_paused: false, playback: null,
     transport: {
-      playing: false, current_index: null, has_previous: false, has_next: false,
-      seconds_elapsed: null, seconds_remaining: null,
+      playing: false, paused: false, current_index: null, has_previous: false,
+      has_next: false, seconds_elapsed: null, seconds_remaining: null,
     },
   };
   let library = { audio: [], sequences: [], playlists: [], shows: [], fpp_error: null };
@@ -560,6 +561,7 @@
   let modeBusy = false;
   let exitBusy = false;
   let uploadBusy = false;
+  let pauseBusy = false;
   let volumeHoldUntil = 0;
   let toastTimer = null;
 
@@ -676,8 +678,11 @@
     const playback = state.playback;
     const transport = state.transport || {};
     const prev = $('prevBtn');
+    const pause = $('pauseBtn');
     const stop = $('stopBtn');
     const next = $('nextBtn');
+    const paused = Boolean(transport.paused);
+    const active = Boolean(transport.playing || paused);
     if (!playback) {
       $('playKind').textContent = 'Stopped';
       $('playKind').className = 'pill';
@@ -686,15 +691,20 @@
         ? 'Choose audio or lights to start.'
         : 'Enable DJ Mode to start playback.';
       prev.disabled = true;
+      pause.disabled = true;
+      pause.textContent = 'Pause';
+      pause.title = 'Pause playback';
       next.disabled = true;
       stop.disabled = true;
       return;
     }
     const kinds = { audio: 'Audio playlist', show: 'Light show', sequence: 'Light sequence' };
-    $('playKind').textContent = kinds[playback.kind] || 'Playing';
+    $('playKind').textContent = paused
+      ? 'Paused'
+      : (kinds[playback.kind] || 'Playing');
     $('playKind').className = 'pill ' + (transport.playing ? 'pill-on' : 'pill-off');
     $('playTitle').textContent = playback.title || 'Untitled';
-    if (transport.playing) {
+    if (active) {
       const entries = Array.isArray(playback.entries) ? playback.entries : [];
       const index = Number.isInteger(transport.current_index) ? transport.current_index : -1;
       const entry = entries[index];
@@ -708,6 +718,7 @@
       const remaining = formatTime(transport.seconds_remaining);
       if (elapsed) parts.push(elapsed + ' elapsed');
       if (remaining) parts.push(remaining + ' remaining');
+      if (paused) parts.push('Resume to continue');
       $('playDetail').textContent = parts.join(' · ');
     } else {
       $('playDetail').textContent = state.fpp_ok
@@ -716,6 +727,9 @@
     }
     prev.disabled = !state.dj_mode || !transport.playing || !transport.has_previous;
     next.disabled = !state.dj_mode || !transport.playing || !transport.has_next;
+    pause.disabled = !state.dj_mode || !active || pauseBusy;
+    pause.textContent = paused ? 'Resume' : 'Pause';
+    pause.title = paused ? 'Resume playback' : 'Pause playback';
     stop.disabled = !state.dj_mode;
   }
 
@@ -1509,6 +1523,20 @@
     if (ok) toast('Library refreshed', 'ok');
   }
 
+  async function togglePause() {
+    if (pauseBusy) return;
+    const wasPaused = Boolean(state.transport && state.transport.paused);
+    pauseBusy = true;
+    updateTransport();
+    try {
+      await transportAction(wasPaused ? '/dj/api/resume' : '/dj/api/pause',
+        wasPaused ? 'Resumed' : 'Paused');
+    } finally {
+      pauseBusy = false;
+      updateTransport();
+    }
+  }
+
   async function transportAction(path, fallbackLabel) {
     try {
       const r = await api(path, {});
@@ -1648,6 +1676,7 @@
     }
   });
   $('prevBtn').addEventListener('click', () => transportAction('/dj/api/previous', 'Previous'));
+  $('pauseBtn').addEventListener('click', togglePause);
   $('stopBtn').addEventListener('click', () => transportAction('/dj/api/stop', 'Stopped'));
   $('nextBtn').addEventListener('click', () => transportAction('/dj/api/next', 'Next'));
   $('volumeSlider').addEventListener('input', () => {
