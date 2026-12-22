@@ -928,6 +928,18 @@
   }
   .djSpinner.small { width: 20px; height: 20px; border-width: 3px; }
   @keyframes djAccessSpin { to { transform: rotate(360deg); } }
+  .djStep {
+    width: min(calc(100vw - 24px), 520px); max-height: calc(100vh - 24px); overflow-y: auto;
+    padding: 22px; border: 2px solid #2f7a4b; border-radius: 22px;
+    background: #fbf7ed; color: #20372a; text-align: center;
+  }
+  .djStep[open] { display: grid; gap: 14px; }
+  .djStep::backdrop { background: rgba(0, 0, 0, .7); }
+  .djStep h3, .djStep p { margin: 0; }
+  .djStep h3 { font-size: 26px; }
+  .djStep .row2 { margin: 0; }
+  .djStep #djCancelRow, #djPairingDone .row2 { grid-template-columns: 1fr; }
+  .djStepCount { color: #52705e; font-size: 14px; font-weight: 700; }
 
   @media (orientation: landscape) and (min-width: 760px) {
     #grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1332,7 +1344,7 @@
     <div class="panel" id="djPane" style="display:none" inert aria-hidden="true">
       <h2>DJ Mode</h2>
       <p class="hint">Approved devices can open the DJ website without the Admin PIN.
-        Device access stays in temporary memory until revoked, logged out, or the kiosk restarts.</p>
+        Access ends after 12 idle hours or 24 hours, or when revoked, logged out, the Admin PIN changes, or the kiosk restarts.</p>
       <div id="djAccessMsg" class="formMsg" role="status" aria-live="polite"></div>
       <p id="djAccessAvailability" class="hint" hidden></p>
       <div id="djAccessListView">
@@ -1350,29 +1362,41 @@
           <span class="djSpinner" aria-hidden="true"></span>
           <p id="djPairingStatus">Preparing device authentication…</p>
         </div>
-        <div id="djPairingInvite" class="djPairingBox" hidden>
+        <dialog id="djPairingInvite" class="djStep" aria-label="Open the DJ website">
+          <p class="djStepCount">Step 1 of 4</p>
+          <h3>Open the DJ website</h3>
           <p class="hint">Open this address on the device you want to authenticate:</p>
           <div id="djPairingUrl" class="djPairingUrl"></div>
           <p class="djPairingWait"><span class="djSpinner small" aria-hidden="true"></span>
             Waiting for a device to send an access request…</p>
-        </div>
-        <div id="djPairingRequest" class="djPairingBox" hidden>
+        </dialog>
+        <dialog id="djPairingRequest" class="djStep" aria-label="Allow this device?">
+          <p class="djStepCount">Step 2 of 4</p>
+          <h3>Allow this device?</h3>
           <p class="hint">This device is requesting access to DJ Mode:</p>
           <div id="djRequestIp" class="djPairingIp"></div>
           <div class="row2">
             <button id="djAllowBtn" class="quiet" type="button">Allow</button>
             <button id="djDenyBtn" class="quiet" type="button">Deny</button>
           </div>
-        </div>
-        <div id="djPairingCode" class="djPairingBox" hidden>
+        </dialog>
+        <dialog id="djPairingCode" class="djStep" aria-label="Share the access code">
+          <p class="djStepCount">Step 3 of 4</p>
+          <h3>Share the access code</h3>
           <p class="hint">Enter this access code on the requesting device:</p>
           <div id="djPairingCodeValue" class="djPairingCode"></div>
           <p id="djPairingCodeMeta" class="hint"></p>
-        </div>
-        <div class="row2">
+        </dialog>
+                <div id="djCancelRow" class="row2">
           <button id="djPairingCancelBtn" class="quiet" type="button">Cancel</button>
         </div>
       </div>
+      <dialog id="djPairingDone" class="djStep" aria-label="Authentication result">
+        <p class="djStepCount">Step 4 of 4</p>
+        <h3 id="djDoneTitle">Device connected</h3>
+        <p id="djDoneText" class="hint"></p>
+        <div class="row2"><button id="djDoneBtn" class="quiet" type="button">Done</button></div>
+      </dialog>
       <div class="row2"><button id="djBackBtn" class="quiet" type="button">Back to Menu</button></div>
     </div>
 
@@ -1625,6 +1649,7 @@
   function showPane(id, direction) {
     const target = $(id);
     const changed = activePane !== id;
+    if (id !== 'djPane') openDjStep(null);
     paneIds.forEach((paneId) => {
       const pane = $(paneId);
       if (pane === target) return;
@@ -3180,6 +3205,7 @@
   let djExitBusy = false;
 
   function stopDjAccessPolling() {
+    openDjStep(null);
     clearInterval(djAccessPollTimer);
     djAccessPollTimer = null;
     djAccessPollBusy = false;
@@ -3197,7 +3223,29 @@
     });
   }
 
+  const djStepIds = ['djPairingInvite', 'djPairingRequest', 'djPairingCode', 'djPairingDone'];
+
+  function openDjStep(id) {
+    djStepIds.forEach((stepId) => {
+      const dialog = $(stepId);
+      if (stepId !== id && dialog.open) dialog.close();
+    });
+    const row = $('djCancelRow');
+    const dialog = id ? $(id) : null;
+    if (dialog && !dialog.open) dialog.showModal();
+    if (dialog && id !== 'djPairingDone') {
+      // The message line and Cancel travel with whichever step is open.
+      dialog.append($('djAccessMsg'), row);
+      $('djPairingCancelBtn').hidden = id === 'djPairingRequest';
+    } else {
+      $('djPairingView').appendChild(row);
+      $('djPairingCancelBtn').hidden = false;
+      $('djAccessListView').before($('djAccessMsg'));
+    }
+  }
+
   function endDjPairingLocal() {
+    openDjStep(null);
     djPairingActive = false;
     djPairingViewActive = false;
     const pairingView = $('djPairingView');
@@ -3213,9 +3261,7 @@
     $('djAccessListView').hidden = true;
     $('djPairingView').hidden = false;
     $('djPairingLoading').hidden = stage !== 'loading';
-    $('djPairingInvite').hidden = stage !== 'invite';
-    $('djPairingRequest').hidden = stage !== 'request';
-    $('djPairingCode').hidden = stage !== 'code';
+    openDjStep({ invite: 'djPairingInvite', request: 'djPairingRequest', code: 'djPairingCode' }[stage] || null);
     if (stage === 'invite') {
       $('djPairingUrl').textContent = url || '';
     }
@@ -3317,8 +3363,11 @@
       message = 'Access for ' + ip + ' was revoked.';
     }
     djResultDismissing = true;
-    $('djAccessMsg').textContent = message;
     endDjPairingLocal();
+    $('djAccessMsg').textContent = '';
+    $('djDoneTitle').textContent = state === 'completed' ? 'Device connected' : 'Not connected';
+    $('djDoneText').textContent = message;
+    openDjStep('djPairingDone');
     djAccessAction('dismiss', {}, true).then((r) => {
       djResultDismissing = false;
       if (!r) return;
@@ -3843,6 +3892,14 @@
   $('menuPowerBtn').addEventListener('click', showPowerPane);
   $('djBackBtn').addEventListener('click', leaveDjPane);
   $('djAuthNewBtn').addEventListener('click', startDjPairing);
+  $('djDoneBtn').addEventListener('click', () => { resetIdle(); openDjStep(null); });
+  djStepIds.forEach((id) => {
+    $(id).addEventListener('cancel', (event) => {
+      event.preventDefault();
+      if (id === 'djPairingDone') openDjStep(null);
+      else cancelDjPairing();
+    });
+  });
   $('djAllowBtn').addEventListener('click', allowDjRequest);
   $('djDenyBtn').addEventListener('click', denyDjRequest);
   $('djPairingCancelBtn').addEventListener('click', cancelDjPairing);

@@ -54,6 +54,8 @@ DJ_ACCESS_PAIRING_SECONDS = 5 * 60
 DJ_ACCESS_CODE_SECONDS = 2 * 60
 DJ_ACCESS_RESULT_SECONDS = 30
 DJ_ACCESS_MAX_ATTEMPTS = 5
+DJ_SESSION_IDLE_SECONDS = 12 * 60 * 60
+DJ_SESSION_MAX_SECONDS = 24 * 60 * 60
 DJ_ACCESS_COOKIE = "songkiosk_dj_session"
 DJ_ACCESS_REQUEST_COOKIE = "songkiosk_dj_request"
 DJ_MAX_AUDIO_MB = _env_int("DJ_MAX_AUDIO_MB", 200)
@@ -365,6 +367,10 @@ def change_admin_pin(new_pin, path=None):
         admin_pin_hash = pin_hash
         tokens.clear()
         pin_state.update(fails=0, locked_until=0.0)
+    # A new PIN also ends every DJ device session and any pending approval.
+    with dj_access_lock:
+        dj_access_state["sessions"].clear()
+        dj_access_state["pairing"] = None
 
 
 def normalize_playlist_items(items):
@@ -3225,7 +3231,16 @@ def _dj_access_pairing_snapshot_locked(pairing, now):
     return snapshot
 
 
+def _dj_session_expired(session, now):
+    return (now - session["last_seen"] >= DJ_SESSION_IDLE_SECONDS or
+            now - session["created_at"] >= DJ_SESSION_MAX_SECONDS)
+
+
 def _dj_access_devices_locked():
+    now = time.monotonic()
+    sessions = dj_access_state["sessions"]
+    for token in [t for t, s in sessions.items() if _dj_session_expired(s, now)]:
+        del sessions[token]
     grouped = {}
     for session in dj_access_state["sessions"].values():
         entry = grouped.setdefault(session["ip"], {
@@ -3244,6 +3259,9 @@ def _dj_access_session_ok_locked(token, ip, now):
         return False
     session = dj_access_state["sessions"].get(token)
     if session is None or session["ip"] != ip:
+        return False
+    if _dj_session_expired(session, now):
+        del dj_access_state["sessions"][token]
         return False
     session["last_seen"] = now
     return True
@@ -4402,6 +4420,8 @@ class DJHandler(Handler):
             self._serve_dj_page()
             return
         if request_path == "/dj/api/state":
+            if not self._dj_authorized():
+                return
             self.send_json(dj_public_state())
             return
         if request_path == "/dj/api/session":
@@ -4479,7 +4499,7 @@ class DJHandler(Handler):
             headers = []
             if session_token:
                 headers.append(("Set-Cookie", self._dj_cookie_header(
-                    DJ_ACCESS_COOKIE, session_token, 365 * 24 * 60 * 60)))
+                    DJ_ACCESS_COOKIE, session_token, DJ_SESSION_MAX_SECONDS)))
                 headers.append(("Set-Cookie", self._dj_cookie_header(
                     DJ_ACCESS_REQUEST_COOKIE, "", 0)))
             self.send_json(reply, status, headers)

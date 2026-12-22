@@ -352,39 +352,80 @@
       animation-iteration-count: 1 !important;
     }
   }
+  /* Access step dialogs */
+  dialog.step { width: min(calc(100vw - 24px), 440px); margin: auto; color: var(--cream-100); background: #153425; max-height: calc(100vh - 24px); overflow-y: auto; }
+  dialog.step::backdrop { background: rgba(4, 12, 8, .72); }
+  dialog.step h2 { margin: 6px 0 12px; font-size: 28px; }
+  .step-count { color: var(--amber-400); font-size: 13px; font-weight: 700; }
+
+  /* Spacing */
+  .page { padding: 24px 24px 160px; }
+  .columns, .stack { gap: 20px; }
+  .card { padding: 20px; }
+  .tabs, .mode-banner, .warning { margin-bottom: 20px; }
+  .lib-list, .item-list, .saved-list { gap: 8px; }
+
+  @media (max-width: 900px) {
+    .page { padding: 14px 14px 210px; }
+    .columns, .stack { gap: 14px; }
+    .card { padding: 14px; }
+  }
+  @media (max-width: 560px) {
+    .header-actions { width: 100%; }
+    .header-actions .btn { flex: 1; min-height: 44px; }
+    .lib-row, .item-row { flex-wrap: wrap; }
+    .lib-info, .item-name { flex-basis: 60%; }
+    .lib-actions, .item-controls { margin-left: auto; }
+    .tab { flex: 1; padding: 8px 10px; }
+  }
 </style>
 </head>
 <body>
 <main id="loginView" class="login">
   <section class="login-card" aria-labelledby="loginTitle">
-    <div class="brand-line">Falcon Christmas Â· Song Kiosk</div>
+    <div class="brand-line">Falcon Christmas · Song Kiosk</div>
     <h1 id="loginTitle">DJ Mode</h1>
-    <div id="accessIntro">
-      <p id="loginStatus" class="muted">This device needs approval from the kiosk before it can control DJ Mode.</p>
-      <button id="requestAccessBtn" class="btn primary wide" type="button">Send access request</button>
-    </div>
-    <div id="accessWaiting" class="access-wait" hidden>
-      <div class="access-spinner" aria-hidden="true"></div>
-      <p id="waitingTitle">Access request sent</p>
-      <p id="waitingDetail" class="muted">Waiting for the kiosk operator to respondâ€¦</p>
-    </div>
-    <div id="accessCodePanel" hidden>
-      <p id="codeIntro" class="muted">The kiosk approved this device. Enter the access code shown on the kiosk screen.</p>
-      <form id="codeForm" novalidate>
-        <label for="codeInput">Access code</label>
-        <input id="codeInput" type="text" inputmode="numeric" pattern="[0-9]{6}"
-          maxlength="6" autocomplete="one-time-code" placeholder="6 digits" required>
-        <button id="verifyBtn" class="btn primary wide" type="submit">Verify access code</button>
-      </form>
-    </div>
-    <p id="loginMsg" class="msg" role="alert" aria-live="assertive"></p>
+    <p class="muted">Connect this device from the kiosk to control the show.</p>
   </section>
+
+  <dialog id="accessIntro" class="login-card step" aria-labelledby="introTitle">
+    <div class="step-count">Step 1 of 4</div>
+    <h2 id="introTitle">Request access</h2>
+    <p id="loginStatus" class="muted">On the kiosk, choose Authenticate New Device. Then send your request from here.</p>
+    <button id="requestAccessBtn" class="btn primary wide" type="button">Send access request</button>
+    <p id="loginMsg" class="msg" role="alert" aria-live="assertive"></p>
+  </dialog>
+  <dialog id="accessWaiting" class="login-card step" aria-labelledby="waitingTitle">
+    <div class="step-count">Step 2 of 4</div>
+    <h2 id="waitingTitle">Waiting for approval</h2>
+    <div class="access-wait">
+      <div class="access-spinner" aria-hidden="true"></div>
+      <p id="waitingDetail" class="muted">Waiting for the kiosk operator to respond…</p>
+    </div>
+  </dialog>
+  <dialog id="accessCodePanel" class="login-card step" aria-labelledby="codeTitle">
+    <div class="step-count">Step 3 of 4</div>
+    <h2 id="codeTitle">Enter the code</h2>
+    <p id="codeIntro" class="muted">Enter the access code shown on the kiosk screen.</p>
+    <form id="codeForm" novalidate>
+      <label for="codeInput">Access code</label>
+      <input id="codeInput" type="text" inputmode="numeric" pattern="[0-9]{6}"
+        maxlength="6" autocomplete="one-time-code" placeholder="6 digits" required>
+      <button id="verifyBtn" class="btn primary wide" type="submit">Verify access code</button>
+    </form>
+  </dialog>
+  <dialog id="accessDone" class="login-card step" aria-labelledby="doneTitle">
+    <div class="step-count">Step 4 of 4</div>
+    <h2 id="doneTitle">Device connected</h2>
+    <p class="muted">This device can now control DJ Mode. Access lasts up to 24 hours.</p>
+    <button id="openDjBtn" class="btn primary wide" type="button">Open DJ Mode</button>
+  </dialog>
 </main>
 
 <div id="app" hidden>
   <header class="app-header">
     <div class="brand-block">
-      <div class="brand-line">Falcon Christmas Â· Song Kiosk</div>
+      <div class="brand-line">Falcon Christmas · Song Kiosk</div>
       <h1>DJ Mode</h1>
     </div>
     <div class="header-status">
@@ -641,10 +682,22 @@
     $('loginMsg').className = info ? 'msg info' : 'msg';
   }
 
+  const accessSteps = { intro: 'accessIntro', waiting: 'accessWaiting', code: 'accessCodePanel', done: 'accessDone' };
+
+  // Shows one step dialog at a time. Returns true if it has just opened.
   function showAccessMode(mode) {
-    $('accessIntro').hidden = mode !== 'intro';
-    $('accessWaiting').hidden = mode !== 'waiting';
-    $('accessCodePanel').hidden = mode !== 'code';
+    let opened = false;
+    Object.keys(accessSteps).forEach((key) => {
+      const dialog = $(accessSteps[key]);
+      if (key !== mode) {
+        if (dialog.open) dialog.close();
+      } else if (!dialog.open) {
+        dialog.showModal();
+        dialog.appendChild($('loginMsg'));
+        opened = true;
+      }
+    });
+    return opened;
   }
 
   function stopAccessPolling() {
@@ -680,20 +733,20 @@
     setLoginMessage('');
     if (data.state === 'requested') {
       $('waitingTitle').textContent = 'Waiting for approval';
-      $('waitingDetail').textContent = 'The kiosk is showing this deviceâ€™s IP address. Ask the operator to allow it.';
+      $('waitingDetail').textContent = 'The kiosk is showing this device’s IP address. Ask the operator to allow it.';
     } else {
       $('waitingTitle').textContent = 'Requesting access';
-      $('waitingDetail').textContent = 'Contacting the kiosk operatorâ€¦';
+      $('waitingDetail').textContent = 'Contacting the kiosk operator…';
     }
   }
 
   function showCodeState(data) {
-    showAccessMode('code');
+    const opened = showAccessMode('code');
     const seconds = Number(data.code_expires_in) || 0;
     $('codeIntro').textContent = seconds > 0
       ? 'The kiosk approved this device. Enter the six-digit access code shown there. Code expires in ' + seconds + ' seconds.'
       : 'The kiosk approved this device. Enter the six-digit access code shown there.';
-    $('codeInput').focus();
+    if (opened) $('codeInput').focus();
   }
 
   function renderAccessStatus(data, fromPoll) {
@@ -818,7 +871,10 @@
       try { data = await res.json(); } catch (e) { /* ignore */ }
       if (data.authenticated) {
         $('codeInput').value = '';
-        await enterApp();
+        accessAwaiting = false;
+        stopAccessPolling();
+        setLoginMessage('');
+        showAccessMode('done');
       } else if (data.state && data.state !== 'code') {
         resetAccessRequest(data.message || 'The access code is no longer active.', false);
       } else {
@@ -948,11 +1004,11 @@
       if (elapsed) parts.push(elapsed + ' elapsed');
       if (remaining) parts.push(remaining + ' remaining');
       if (paused) parts.push('Resume to continue');
-      $('playDetail').textContent = parts.join(' Â· ');
+      $('playDetail').textContent = parts.join(' · ');
     } else {
       $('playDetail').textContent = state.fpp_ok
         ? 'Playback stopped or finished.'
-        : 'Waiting for FPP connectionâ€¦';
+        : 'Waiting for FPP connection…';
     }
     prev.disabled = !state.dj_mode || !transport.playing || !transport.has_previous;
     next.disabled = !state.dj_mode || !transport.playing || !transport.has_next;
@@ -1802,6 +1858,7 @@
     authenticated = true;
     accessAwaiting = false;
     stopAccessPolling();
+    showAccessMode(null);
     $('loginView').hidden = true;
     $('app').hidden = false;
     setLoginMessage('');
@@ -1873,6 +1930,10 @@
   $('exitResumeBtn').addEventListener('click', () => finishExit('resume'));
   $('exitClearBtn').addEventListener('click', () => finishExit('clear'));
   $('exitCancelBtn').addEventListener('click', closeExitModal);
+  $('openDjBtn').addEventListener('click', enterApp);
+  Object.values(accessSteps).forEach((id) => {
+    $(id).addEventListener('cancel', (event) => event.preventDefault());
+  });
   $('exitModal').addEventListener('click', (event) => {
     if (event.target === $('exitModal')) closeExitModal();
   });

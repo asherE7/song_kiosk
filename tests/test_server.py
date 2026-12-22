@@ -1371,21 +1371,28 @@ class DJModeTests(unittest.TestCase):
                 kiosk.sanitize_audio_filename(invalid)
 
     def test_dj_token_scope_and_shared_pin_lockout(self):
-        dj_reply, status = kiosk.try_unlock("573924", "dj")
-        self.assertEqual(status, 200)
-        dj_token = dj_reply["token"]
-        self.assertTrue(kiosk.token_ok(dj_token, "dj"))
-        self.assertFalse(kiosk.token_ok(dj_token, "admin"))
-        admin_reply, _ = kiosk.try_unlock("573924", "admin")
-        self.assertFalse(kiosk.token_ok(admin_reply["token"], "dj"))
-        self.assertTrue(kiosk.token_ok(admin_reply["token"], "admin"))
+        # The PIN no longer grants DJ access; devices pair from the kiosk.
+        _, status = kiosk.try_unlock("573924", "dj")
+        self.assertEqual(status, 400)
 
         for _ in range(kiosk.MAX_PIN_TRIES):
-            reply, status = kiosk.try_unlock("000000", "dj")
+            _, status = kiosk.try_unlock("000000", "admin")
             self.assertIn(status, (403, 429))
         reply, status = kiosk.try_unlock("573924", "admin")
         self.assertEqual(status, 429)
         self.assertFalse(reply["ok"])
+
+    def test_dj_sessions_expire_and_end_on_pin_change(self):
+        for field, limit in (("last_seen", kiosk.DJ_SESSION_IDLE_SECONDS),
+                             ("created_at", kiosk.DJ_SESSION_MAX_SECONDS)):
+            token = self.dj_token()
+            self.assertTrue(kiosk.dj_access_session_valid(token, "127.0.0.1"))
+            kiosk.dj_access_state["sessions"][token][field] -= limit + 1
+            self.assertFalse(kiosk.dj_access_session_valid(token, "127.0.0.1"))
+
+        token = self.dj_token()
+        kiosk.change_admin_pin("864209")
+        self.assertFalse(kiosk.dj_access_session_valid(token, "127.0.0.1"))
 
     def test_sequence_list_normalizes_fseq_extension(self):
         with patch.object(
@@ -2502,21 +2509,18 @@ class DJModeTests(unittest.TestCase):
         self.assertEqual(start_playlist.call_args_list[1].args, (generated, "normal"))
 
     def test_dj_http_login_library_and_token_scope(self):
-        status, raw = self.dj_request("GET", "/dj/api/state")
-        self.assertEqual(status, 200)
-        self.assertFalse(json.loads(raw)["dj_mode"])
-        status, _ = self.dj_request("GET", "/dj/api/library")
-        self.assertEqual(status, 403)
-        status, data = self.dj_post("/dj/api/unlock", {"pin": "000000"})
-        self.assertEqual(status, 403)
-        self.assertFalse(data["ok"])
+        for path in ("/dj/api/state", "/dj/api/library"):
+            status, _ = self.dj_request("GET", path)
+            self.assertEqual(status, 401)
+        status, _ = self.dj_post("/dj/api/unlock", {"pin": "000000"})
+        self.assertEqual(status, 401)
 
         token = self.dj_token()
         admin = self.admin_token()
         status, _ = self.dj_request("GET", "/dj/api/library", token=admin)
-        self.assertEqual(status, 403)
+        self.assertEqual(status, 401)
         status, _ = self.dj_post("/dj/api/mode/enable", token=admin)
-        self.assertEqual(status, 403)
+        self.assertEqual(status, 401)
         with patch.object(kiosk, "fpp_sequence_names", return_value=["Carol.fseq"]), \
              patch.object(kiosk, "fpp_list_media",
                           return_value=["song.mp3", "clip.mp4", "other.fseq"]):
@@ -2530,7 +2534,7 @@ class DJModeTests(unittest.TestCase):
         self.assertIsNone(data["fpp_error"])
         status, data = self.dj_post("/dj/api/lock", token=token)
         self.assertEqual(status, 200)
-        self.assertFalse(kiosk.token_ok(token, "dj"))
+        self.assertFalse(kiosk.dj_access_session_valid(token, "127.0.0.1"))
 
     def test_dj_page_is_served_over_dj_listener(self):
         status, raw = self.dj_request("GET", "/")
@@ -2579,7 +2583,7 @@ class DJModeTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertFalse(kiosk.dj_mode_active())
         self.assertEqual(len(kiosk.queue), 1)
-        self.assertFalse(kiosk.token_ok(token, "dj"))
+        self.assertTrue(kiosk.dj_access_session_valid(token, "127.0.0.1"))
         status, data = self.kiosk_post(
             "/api/request", {"playlist": "Lindsey_Stirling"})
         self.assertEqual(status, 200)
@@ -2596,7 +2600,7 @@ class DJModeTests(unittest.TestCase):
         self.assertTrue(data["queue_cleared"])
         self.assertFalse(kiosk.dj_mode_active())
         self.assertEqual(len(kiosk.queue), 0)
-        self.assertTrue(kiosk.token_ok(token, "dj"))
+        self.assertTrue(kiosk.dj_access_session_valid(token, "127.0.0.1"))
 
     def test_dj_exit_resume_preserves_guest_queue(self):
         with kiosk.lock:
@@ -2635,7 +2639,7 @@ class DJModeTests(unittest.TestCase):
         self.assertEqual(status, 200)
         write_playlist.assert_called_once()
         start_playlist.assert_called_once()
-        status, raw = self.dj_request("GET", "/dj/api/state")
+        status, raw = self.dj_request("GET", "/dj/api/state", token=token)
         state_data = json.loads(raw)
         self.assertEqual(state_data["playback"]["title"], "Mix")
         self.assertTrue(state_data["transport"]["playing"])
@@ -2644,7 +2648,7 @@ class DJModeTests(unittest.TestCase):
             status, data = self.dj_post("/dj/api/pause", token=token)
         self.assertEqual(status, 200)
         pause_playlist.assert_called_once_with()
-        status, raw = self.dj_request("GET", "/dj/api/state")
+        status, raw = self.dj_request("GET", "/dj/api/state", token=token)
         state_data = json.loads(raw)
         self.assertFalse(state_data["transport"]["playing"])
         self.assertTrue(state_data["transport"]["paused"])
@@ -2653,7 +2657,7 @@ class DJModeTests(unittest.TestCase):
             status, data = self.dj_post("/dj/api/resume", token=token)
         self.assertEqual(status, 200)
         resume_playlist.assert_called_once_with()
-        status, raw = self.dj_request("GET", "/dj/api/state")
+        status, raw = self.dj_request("GET", "/dj/api/state", token=token)
         state_data = json.loads(raw)
         self.assertTrue(state_data["transport"]["playing"])
         self.assertFalse(state_data["transport"]["paused"])
@@ -2705,7 +2709,7 @@ class DJModeTests(unittest.TestCase):
             status, _ = self.dj_request(
                 "POST", "/dj/api/upload?filename=" + urllib.parse.quote("New.mp3"),
                 body=b"ID3", headers={"Content-Type": "application/octet-stream"}, raw=True)
-            self.assertEqual(status, 403)
+            self.assertEqual(status, 401)
             with patch.object(kiosk, "DJ_MAX_AUDIO_BYTES", 3):
                 status, _ = self.dj_request(
                     "POST", "/dj/api/upload?filename=" + urllib.parse.quote("Big.mp3"),
