@@ -939,6 +939,8 @@
   .djStep h3 { font-size: 26px; }
   .djStep .row2 { margin: 0; }
   .djStep #djCancelRow, #djPairingDone .row2 { grid-template-columns: 1fr; }
+  #askDlg .ask-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
+  #askDlg p { font-size: 20px; overflow-wrap: anywhere; }
   .djStepCount { color: #52705e; font-size: 14px; font-weight: 700; }
 
   @media (orientation: landscape) and (min-width: 760px) {
@@ -1391,6 +1393,15 @@
           <button id="djPairingCancelBtn" class="quiet" type="button">Cancel</button>
         </div>
       </div>
+<dialog id="askDlg" class="djStep" aria-labelledby="askText">
+  <form method="dialog">
+    <p id="askText"></p>
+    <div class="ask-actions">
+      <button id="askNo" class="quiet" value="">Cancel</button>
+      <button id="askOk" class="quiet" value="ok"></button>
+    </div>
+  </form>
+</dialog>
       <dialog id="djPairingDone" class="djStep" aria-label="Authentication result">
         <p class="djStepCount">Step 4 of 4</p>
         <h3 id="djDoneTitle">Device connected</h3>
@@ -3205,6 +3216,7 @@
   let djExitBusy = false;
 
   function stopDjAccessPolling() {
+    closeAsk();
     openDjStep(null);
     clearInterval(djAccessPollTimer);
     djAccessPollTimer = null;
@@ -3225,7 +3237,26 @@
 
   const djStepIds = ['djPairingInvite', 'djPairingRequest', 'djPairingCode', 'djPairingDone'];
 
+  // Resolves true only if the person presses the confirm button.
+  function ask(message, label) {
+    const dialog = $('askDlg');
+    if (dialog.open) dialog.close('');
+    $('askText').textContent = message;
+    $('askOk').textContent = label;
+    dialog.returnValue = '';
+    dialog.showModal();
+    $('askNo').focus();
+    return new Promise((resolve) => {
+      dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true });
+    });
+  }
+
+  function closeAsk() {
+    if ($('askDlg').open) $('askDlg').close('');
+  }
+
   function openDjStep(id) {
+    if (!id || !$(id).open) closeAsk();
     djStepIds.forEach((stepId) => {
       const dialog = $(stepId);
       if (stepId !== id && dialog.open) dialog.close();
@@ -3433,6 +3464,7 @@
 
   async function startDjPairing() {
     if (djAccessBusy || !adminSession || !djAccessData.public_url) return;
+    if (!await ask('Start approving a new device?', 'Start') || !adminSession) return;
     resetIdle();
     djAccessBusy = true;
     djPairingActive = true;
@@ -3459,6 +3491,7 @@
 
   async function allowDjRequest() {
     if (djAccessBusy || !djPairingActive) return;
+    if (!await ask('Allow ' + $('djRequestIp').textContent + ' to control DJ Mode?', 'Allow') || !adminSession) return;
     resetIdle();
     djAccessBusy = true;
     syncDjAccessControls();
@@ -3477,6 +3510,7 @@
 
   async function denyDjRequest() {
     if (djAccessBusy || !djPairingActive) return;
+    if (!await ask('Deny this access request?', 'Deny') || !adminSession) return;
     resetIdle();
     djAccessBusy = true;
     syncDjAccessControls();
@@ -3498,8 +3532,9 @@
     }
   }
 
-  async function cancelDjPairing() {
+  async function cancelDjPairing(sure) {
     if (djAccessBusy || !adminSession) return false;
+    if (sure !== true && (!await ask('Cancel approving this device?', 'Stop approval') || !adminSession)) return false;
     resetIdle();
     djAccessBusy = true;
     syncDjAccessControls();
@@ -3522,6 +3557,7 @@
 
   async function revokeDjDevice(ip) {
     if (djAccessBusy || !adminSession) return;
+    if (!await ask('Revoke DJ access for ' + ip + '?', 'Revoke') || !adminSession) return;
     resetIdle();
     djAccessBusy = true;
     syncDjAccessControls();
@@ -3545,7 +3581,8 @@
   async function leaveDjPane() {
     if (djAccessBusy) return;
     if (djPairingActive || djPairingViewActive) {
-      await cancelDjPairing();
+      if (!await ask('Leave and cancel approving this device?', 'Leave')) return;
+      await cancelDjPairing(true);
     }
     if (djOverlayAdmin) lockNow('');
     else showMenu(-1);

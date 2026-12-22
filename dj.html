@@ -378,6 +378,10 @@
     .lib-actions, .item-controls { margin-left: auto; }
     .tab { flex: 1; padding: 8px 10px; }
   }
+  #askDlg p { font-size: 18px; margin-bottom: 18px; overflow-wrap: anywhere; }
+  .ask-actions { display: flex; gap: 10px; }
+  .ask-actions .btn { flex: 1; min-height: 48px; }
+  #askDlg .btn.wide, #askDlg .btn { margin: 0; }
 </style>
 </head>
 <body>
@@ -600,6 +604,16 @@
   </div>
 </div>
 
+<dialog id="askDlg" class="login-card step" aria-labelledby="askText">
+  <form method="dialog">
+    <p id="askText"></p>
+    <div class="ask-actions">
+      <button id="askNo" class="btn ghost" value="">Cancel</button>
+      <button id="askOk" class="btn primary" value="ok"></button>
+    </div>
+  </form>
+</dialog>
+
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -665,6 +679,20 @@
       kind === 'error' ? 6000 : 4500);
   }
 
+  // Resolves true only if the person presses the confirm button.
+  function ask(message, label) {
+    const dialog = $('askDlg');
+    if (dialog.open) dialog.close('');
+    $('askText').textContent = message;
+    $('askOk').textContent = label;
+    dialog.returnValue = '';
+    dialog.showModal();
+    $('askNo').focus();
+    return new Promise((resolve) => {
+      dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true });
+    });
+  }
+
   async function api(path, body) {
     const res = await fetch(path, {
       method: 'POST',
@@ -706,6 +734,7 @@
   }
 
   function authLost(message, info) {
+    if ($('askDlg').open) $('askDlg').close('');
     authenticated = false;
     accessAwaiting = false;
     stopAccessPolling();
@@ -821,6 +850,7 @@
 
   async function requestAccess() {
     if (accessBusy) return;
+    if (!await ask('Send an access request to the kiosk?', 'Send request')) return;
     accessBusy = true;
     $('requestAccessBtn').disabled = true;
     setLoginMessage('');
@@ -858,6 +888,7 @@
       $('codeInput').focus();
       return;
     }
+    if (!await ask('Connect this device to DJ Mode with this code?', 'Connect')) return;
     accessBusy = true;
     $('verifyBtn').disabled = true;
     setLoginMessage('');
@@ -1091,6 +1122,7 @@
 
   async function enableMode() {
     if (modeBusy) return;
+    if (!await ask('Enable DJ Mode? Guests will not be able to use the kiosk.', 'Enable DJ Mode')) return;
     modeBusy = true;
     updateModeButton();
     try {
@@ -1148,6 +1180,7 @@
   }
 
   async function logout() {
+    if (!await ask('Log out? You will need kiosk approval to get back in.', 'Log out')) return;
     try {
       await fetch('/dj/api/logout', {
         method: 'POST',
@@ -1173,12 +1206,19 @@
       return;
     }
     const volume = previewVolume(value);
+    volumeHoldUntil = Date.now() + 600000;
+    if (!await ask('Set the volume to ' + volume + '%?', 'Set volume')) {
+      volumeHoldUntil = 0;
+      previewVolume(Number(state.volume) || 0);
+      return;
+    }
     volumeHoldUntil = Date.now() + 1600;
     try {
       const r = await api('/dj/api/volume', { volume: volume });
       if (r.data.ok && typeof r.data.volume === 'number') {
         state.volume = r.data.volume;
         previewVolume(r.data.volume);
+        toast('Volume set to ' + r.data.volume + '%', 'ok');
       } else {
         toast(r.data.message || 'Could not change volume.', 'error');
       }
@@ -1231,10 +1271,12 @@
     renderAudioLibrary();
   }
 
-  function removeTrack(index) {
+  async function removeTrack(index) {
+    if (!await ask('Remove this track from the playlist?', 'Remove')) return;
     audioBuilder.tracks.splice(index, 1);
     renderAudioBuilder();
     renderAudioLibrary();
+    toast('Removed. Save to keep the change.', 'ok');
   }
 
   function moveTrack(index, direction) {
@@ -1276,9 +1318,9 @@
     });
   }
 
-  function resetAudioBuilder() {
+  async function resetAudioBuilder() {
     if ((audioBuilder.name.trim() || audioBuilder.tracks.length) &&
-        !window.confirm('Start a new playlist? Unsaved changes in the builder will be cleared.')) {
+        !await ask('Start a new playlist? Unsaved changes in the builder will be cleared.', 'Start new')) {
       return;
     }
     audioBuilder = { id: null, name: '', tracks: [], repeat: false };
@@ -1348,6 +1390,8 @@
     }
     const body = { name: name, tracks: audioBuilder.tracks.slice(), repeat: repeat };
     if (audioBuilder.id) body.id = audioBuilder.id;
+    if (!await ask(playAfter ? 'Save this playlist and play it now?' : 'Save this playlist?',
+        playAfter ? 'Save and play' : 'Save')) return;
     try {
       const r = await api('/dj/api/playlists/save', body);
       if (r.status === 401) return;
@@ -1368,14 +1412,14 @@
       renderAudioLibrary();
       renderSavedPlaylists();
       toast(r.data.message || 'Playlist saved', 'ok');
-      if (playAfter) await playAudio(saved.id);
+      if (playAfter) await playAudio(saved.id, true);
     } catch (e) {
       toast('Could not contact the kiosk server.', 'error');
     }
   }
 
   async function deletePlaylist(playlist) {
-    if (!window.confirm('Delete saved playlist "' + playlist.name + '"?')) return;
+    if (!await ask('Delete saved playlist "' + playlist.name + '"?', 'Delete')) return;
     try {
       const r = await api('/dj/api/playlists/delete', { id: playlist.id });
       if (r.status === 401) return;
@@ -1395,7 +1439,8 @@
     }
   }
 
-  async function playAudio(id, startIndex) {
+  async function playAudio(id, startIndex, sure) {
+    if (sure !== true && !await ask('Play this playlist now?', 'Play')) return;
     try {
       const r = await api('/dj/api/play/audio', {
         id: id, start_index: Number.isInteger(startIndex) ? startIndex : 0,
@@ -1445,7 +1490,8 @@
     });
   }
 
-  async function playSequence(sequence) {
+  async function playSequence(sequence, sure) {
+    if (sure !== true && !await ask('Play this sequence now?', 'Play')) return;
     try {
       const r = await api('/dj/api/play/sequence', { sequence: sequence });
       if (r.status === 401) return;
@@ -1466,9 +1512,11 @@
     renderShowBuilder();
   }
 
-  function removeShowStep(index) {
+  async function removeShowStep(index) {
+    if (!await ask('Remove this sequence from the show?', 'Remove')) return;
     showBuilder.steps.splice(index, 1);
     renderShowBuilder();
+    toast('Removed. Save to keep the change.', 'ok');
   }
 
   function moveShowStep(index, direction) {
@@ -1532,9 +1580,9 @@
     });
   }
 
-  function resetShowBuilder() {
+  async function resetShowBuilder() {
     if ((showBuilder.name.trim() || showBuilder.steps.length) &&
-        !window.confirm('Start a new show? Unsaved changes in the builder will be cleared.')) {
+        !await ask('Start a new show? Unsaved changes in the builder will be cleared.', 'Start new')) {
       return;
     }
     showBuilder = { id: null, name: '', steps: [], repeat: false };
@@ -1612,6 +1660,8 @@
     }));
     const body = { name: name, steps: steps, repeat: repeat };
     if (showBuilder.id) body.id = showBuilder.id;
+    if (!await ask(playAfter ? 'Save this show and play it now?' : 'Save this show?',
+        playAfter ? 'Save and play' : 'Save')) return;
     try {
       const r = await api('/dj/api/shows/save', body);
       if (r.status === 401) return;
@@ -1633,14 +1683,14 @@
       renderShowBuilder();
       renderSavedShows();
       toast(r.data.message || 'Show saved', 'ok');
-      if (playAfter) await playShow(saved.id);
+      if (playAfter) await playShow(saved.id, true);
     } catch (e) {
       toast('Could not contact the kiosk server.', 'error');
     }
   }
 
   async function deleteShow(show) {
-    if (!window.confirm('Delete saved show "' + show.name + '"?')) return;
+    if (!await ask('Delete saved show "' + show.name + '"?', 'Delete')) return;
     try {
       const r = await api('/dj/api/shows/delete', { id: show.id });
       if (r.status === 401) return;
@@ -1660,7 +1710,8 @@
     }
   }
 
-  async function playShow(id) {
+  async function playShow(id, sure) {
+    if (sure !== true && !await ask('Play this show now?', 'Play')) return;
     try {
       const r = await api('/dj/api/play/show', { id: id });
       if (r.status === 401) return;
@@ -1714,6 +1765,7 @@
   async function handleUploads(fileList) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
+    if (!uploadBusy && !await ask('Upload ' + (files.length === 1 ? files[0].name : files.length + ' files') + ' to FPP?', 'Upload')) return;
     if (uploadBusy) {
       toast('An upload is already in progress.', 'warn');
       return;
@@ -1815,6 +1867,7 @@
   async function togglePause() {
     if (pauseBusy) return;
     const wasPaused = Boolean(state.transport && state.transport.paused);
+    if (!await ask(wasPaused ? 'Resume playback?' : 'Pause playback?', wasPaused ? 'Resume' : 'Pause')) return;
     pauseBusy = true;
     updateTransport();
     try {
@@ -1943,10 +1996,16 @@
       closeExitModal();
     }
   });
-  $('prevBtn').addEventListener('click', () => transportAction('/dj/api/previous', 'Previous'));
+  $('prevBtn').addEventListener('click', async () => {
+    if (await ask('Go back to the previous item?', 'Previous')) transportAction('/dj/api/previous', 'Previous');
+  });
   $('pauseBtn').addEventListener('click', togglePause);
-  $('stopBtn').addEventListener('click', () => transportAction('/dj/api/stop', 'Stopped'));
-  $('nextBtn').addEventListener('click', () => transportAction('/dj/api/next', 'Next'));
+  $('stopBtn').addEventListener('click', async () => {
+    if (await ask('Stop playback?', 'Stop')) transportAction('/dj/api/stop', 'Stopped');
+  });
+  $('nextBtn').addEventListener('click', async () => {
+    if (await ask('Skip to the next item?', 'Next')) transportAction('/dj/api/next', 'Next');
+  });
   $('volumeSlider').addEventListener('input', () => {
     volumeHoldUntil = Date.now() + 1600;
     previewVolume(parseInt($('volumeSlider').value, 10));
