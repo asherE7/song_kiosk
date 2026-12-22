@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -97,8 +97,18 @@
   .brand-line { color: var(--amber-400); font-size: 12px; font-weight: 750; letter-spacing: .18em; text-transform: uppercase; }
   .login-card h1 { margin: 8px 0 12px; font-size: 38px; letter-spacing: -.03em; }
   .login-card form { margin-top: 20px; }
-  .login-card input { margin-bottom: 14px; font-size: 22px; letter-spacing: .18em; }
+  .login-card input { margin-bottom: 14px; font-size: 24px; letter-spacing: .2em; text-align: center; }
+  .login-card .btn.wide { min-height: 48px; margin-top: 18px; font-size: 16px; }
+  .access-wait { display: grid; justify-items: center; gap: 10px; padding: 18px 0 4px; text-align: center; }
+  .access-spinner {
+    width: 38px; height: 38px; border: 4px solid rgba(232, 189, 104, .24);
+    border-top-color: var(--amber-400); border-radius: 50%;
+    animation: access-spin .85s linear infinite;
+  }
+  @keyframes access-spin { to { transform: rotate(360deg); } }
+  .access-code-title { margin: 18px 0 4px; color: var(--cream-100); font-size: 18px; font-weight: 700; }
   .msg { min-height: 24px; margin-top: 12px; color: #ffb6a8; font-size: 15px; font-weight: 600; }
+  .msg.info { color: var(--sage-500); }
 
   /* App shell */
   .app-header {
@@ -347,23 +357,34 @@
 <body>
 <main id="loginView" class="login">
   <section class="login-card" aria-labelledby="loginTitle">
-    <div class="brand-line">Falcon Christmas · Song Kiosk</div>
+    <div class="brand-line">Falcon Christmas Â· Song Kiosk</div>
     <h1 id="loginTitle">DJ Mode</h1>
-    <p id="loginStatus" class="muted">Enter the admin PIN to open DJ controls.</p>
-    <form id="loginForm" novalidate>
-      <label for="pinInput">Admin PIN</label>
-      <input id="pinInput" type="password" inputmode="numeric" pattern="[0-9]{6}"
-        maxlength="6" autocomplete="off" placeholder="6 digits" required>
-      <button id="loginBtn" class="btn primary wide" type="submit">Unlock DJ Mode</button>
-    </form>
-    <p id="loginMsg" class="msg" role="alert"></p>
+    <div id="accessIntro">
+      <p id="loginStatus" class="muted">This device needs approval from the kiosk before it can control DJ Mode.</p>
+      <button id="requestAccessBtn" class="btn primary wide" type="button">Send access request</button>
+    </div>
+    <div id="accessWaiting" class="access-wait" hidden>
+      <div class="access-spinner" aria-hidden="true"></div>
+      <p id="waitingTitle">Access request sent</p>
+      <p id="waitingDetail" class="muted">Waiting for the kiosk operator to respondâ€¦</p>
+    </div>
+    <div id="accessCodePanel" hidden>
+      <p id="codeIntro" class="muted">The kiosk approved this device. Enter the access code shown on the kiosk screen.</p>
+      <form id="codeForm" novalidate>
+        <label for="codeInput">Access code</label>
+        <input id="codeInput" type="text" inputmode="numeric" pattern="[0-9]{6}"
+          maxlength="6" autocomplete="one-time-code" placeholder="6 digits" required>
+        <button id="verifyBtn" class="btn primary wide" type="submit">Verify access code</button>
+      </form>
+    </div>
+    <p id="loginMsg" class="msg" role="alert" aria-live="assertive"></p>
   </section>
 </main>
 
 <div id="app" hidden>
   <header class="app-header">
     <div class="brand-block">
-      <div class="brand-line">Falcon Christmas · Song Kiosk</div>
+      <div class="brand-line">Falcon Christmas Â· Song Kiosk</div>
       <h1>DJ Mode</h1>
     </div>
     <div class="header-status">
@@ -373,7 +394,7 @@
     </div>
     <div class="header-actions">
       <button id="modeBtn" class="btn primary" type="button">Enable DJ Mode</button>
-      <button id="logoutBtn" class="btn ghost" type="button">Sign out</button>
+      <button id="logoutBtn" class="btn ghost" type="button">Log out</button>
     </div>
   </header>
 
@@ -542,7 +563,11 @@
 
 <script>
   const $ = (id) => document.getElementById(id);
-  let token = sessionStorage.getItem('djToken') || '';
+  let authenticated = false;
+  let accessBusy = false;
+  let accessAwaiting = false;
+  let accessPollTimer = null;
+  let sessionProbeCount = 0;
   let state = {
     dj_mode: false, fpp_ok: false, fpp_status: 'unknown', volume: null,
     volume_min: 0, volume_max: 100, volume_step: 5,
@@ -603,30 +628,216 @@
     const res = await fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.assign({}, body || {}, { token: token })),
+      body: JSON.stringify(body || {}),
     });
     let data = {};
     try { data = await res.json(); } catch (e) { /* ignore */ }
-    if (res.status === 403 && data.locked) authLost(data.message);
+    if (res.status === 401) authLost(data.message);
     return { status: res.status, data: data };
   }
 
-  function authLost(message) {
-    token = '';
-    sessionStorage.removeItem('djToken');
+  function setLoginMessage(message, info) {
+    $('loginMsg').textContent = message || '';
+    $('loginMsg').className = info ? 'msg info' : 'msg';
+  }
+
+  function showAccessMode(mode) {
+    $('accessIntro').hidden = mode !== 'intro';
+    $('accessWaiting').hidden = mode !== 'waiting';
+    $('accessCodePanel').hidden = mode !== 'code';
+  }
+
+  function stopAccessPolling() {
+    clearTimeout(accessPollTimer);
+    accessPollTimer = null;
+  }
+
+  function authLost(message, info) {
+    authenticated = false;
+    accessAwaiting = false;
+    stopAccessPolling();
     $('exitModal').hidden = true;
     $('app').hidden = true;
     $('loginView').hidden = false;
-    $('loginMsg').textContent = message || 'Session expired. Enter the PIN again.';
-    $('pinInput').value = '';
-    $('pinInput').focus();
+    $('codeInput').value = '';
+    showAccessMode('intro');
+    $('requestAccessBtn').disabled = false;
+    setLoginMessage(message || 'DJ access is not active for this device. Send a new access request.', info);
+    $('requestAccessBtn').focus();
+  }
+
+  function resetAccessRequest(message, info) {
+    accessAwaiting = false;
+    stopAccessPolling();
+    $('codeInput').value = '';
+    $('requestAccessBtn').disabled = false;
+    showAccessMode('intro');
+    setLoginMessage(message || '', info);
+  }
+
+  function showWaitingState(data) {
+    showAccessMode('waiting');
+    setLoginMessage('');
+    if (data.state === 'requested') {
+      $('waitingTitle').textContent = 'Waiting for approval';
+      $('waitingDetail').textContent = 'The kiosk is showing this deviceâ€™s IP address. Ask the operator to allow it.';
+    } else {
+      $('waitingTitle').textContent = 'Requesting access';
+      $('waitingDetail').textContent = 'Contacting the kiosk operatorâ€¦';
+    }
+  }
+
+  function showCodeState(data) {
+    showAccessMode('code');
+    const seconds = Number(data.code_expires_in) || 0;
+    $('codeIntro').textContent = seconds > 0
+      ? 'The kiosk approved this device. Enter the six-digit access code shown there. Code expires in ' + seconds + ' seconds.'
+      : 'The kiosk approved this device. Enter the six-digit access code shown there.';
+    $('codeInput').focus();
+  }
+
+  function renderAccessStatus(data, fromPoll) {
+    if (!data || !data.ok) return;
+    if (data.authenticated) {
+      enterApp();
+      return;
+    }
+    const stateName = data.state;
+    if (stateName === 'requested' || stateName === 'waiting') {
+      accessAwaiting = true;
+      showWaitingState(data);
+      scheduleAccessPoll();
+      return;
+    }
+    if (stateName === 'code') {
+      accessAwaiting = true;
+      showCodeState(data);
+      if (data.message) setLoginMessage(data.message, false);
+      scheduleAccessPoll();
+      return;
+    }
+    if (stateName === 'idle') {
+      if (accessAwaiting || fromPoll) {
+        resetAccessRequest('The access request is no longer active. Send a new access request.', false);
+      }
+      return;
+    }
+    resetAccessRequest(data.message || 'The access request ended. Send a new access request.', false);
+  }
+
+  function scheduleAccessPoll() {
+    stopAccessPolling();
+    if (authenticated || !accessAwaiting) return;
+    accessPollTimer = setTimeout(pollAccessStatus, 1000);
+  }
+
+  async function pollAccessStatus() {
+    if (authenticated) return;
+    try {
+      const res = await fetch('/dj/api/access/status');
+      let data = {};
+      try { data = await res.json(); } catch (e) { /* ignore */ }
+      if (res.ok) renderAccessStatus(data, true);
+    } catch (e) {
+      // Keep waiting; the kiosk server may be restarting.
+    }
+    if (!authenticated && accessAwaiting) scheduleAccessPoll();
+  }
+
+  async function initializeAccess() {
+    try {
+      const res = await fetch('/dj/api/access/status');
+      let data = {};
+      try { data = await res.json(); } catch (e) { /* ignore */ }
+      if (res.ok && data.authenticated) {
+        enterApp();
+        return;
+      }
+      if (res.ok && (data.state === 'requested' || data.state === 'code')) {
+        accessAwaiting = true;
+        renderAccessStatus(data, false);
+        return;
+      }
+      showAccessMode('intro');
+      $('requestAccessBtn').focus();
+    } catch (e) {
+      showAccessMode('intro');
+      setLoginMessage('Could not contact the kiosk server.', false);
+    }
+  }
+
+  async function requestAccess() {
+    if (accessBusy) return;
+    accessBusy = true;
+    $('requestAccessBtn').disabled = true;
+    setLoginMessage('');
+    try {
+      const res = await fetch('/dj/api/access/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      let data = {};
+      try { data = await res.json(); } catch (e) { /* ignore */ }
+      if (data.authenticated) {
+        enterApp();
+      } else if (res.ok && data.ok) {
+        accessAwaiting = true;
+        renderAccessStatus(data, false);
+      } else {
+        $('requestAccessBtn').disabled = false;
+        setLoginMessage(data.message || 'Could not send the access request.', false);
+        if (data.state && data.state !== 'idle') renderAccessStatus(data, true);
+      }
+    } catch (e) {
+      $('requestAccessBtn').disabled = false;
+      setLoginMessage('Could not contact the kiosk server.', false);
+    } finally {
+      accessBusy = false;
+    }
+  }
+
+  async function verifyAccessCode() {
+    if (accessBusy) return;
+    const code = $('codeInput').value.trim();
+    if (!/^\d{6}$/.test(code)) {
+      setLoginMessage('Enter the six-digit access code shown on the kiosk.', false);
+      $('codeInput').focus();
+      return;
+    }
+    accessBusy = true;
+    $('verifyBtn').disabled = true;
+    setLoginMessage('');
+    try {
+      const res = await fetch('/dj/api/access/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: code }),
+      });
+      let data = {};
+      try { data = await res.json(); } catch (e) { /* ignore */ }
+      if (data.authenticated) {
+        $('codeInput').value = '';
+        await enterApp();
+      } else if (data.state && data.state !== 'code') {
+        resetAccessRequest(data.message || 'The access code is no longer active.', false);
+      } else {
+        setLoginMessage(data.message || 'Incorrect access code.', false);
+        $('codeInput').select();
+      }
+    } catch (e) {
+      setLoginMessage('Could not contact the kiosk server.', false);
+    } finally {
+      accessBusy = false;
+      $('verifyBtn').disabled = false;
+    }
   }
 
   async function loadLibrary(showError) {
-    const res = await fetch('/dj/api/library', { headers: { 'X-DJ-Token': token } });
+    const res = await fetch('/dj/api/library');
     let data = {};
     try { data = await res.json(); } catch (e) { /* ignore */ }
-    if (res.status === 403 && data.locked) {
+    if (res.status === 401) {
       authLost(data.message);
       return false;
     }
@@ -663,8 +874,26 @@
     }
   }
 
+  async function checkSession() {
+    try {
+      const res = await fetch('/dj/api/session');
+      let data = {};
+      try { data = await res.json(); } catch (e) { /* ignore */ }
+      if (res.status === 401) authLost(data.message);
+    } catch (e) {
+      // Keep the current screen if the kiosk server is briefly unavailable.
+    }
+  }
+
   async function pollLoop() {
     await refreshState();
+    if (authenticated) {
+      sessionProbeCount += 1;
+      if (sessionProbeCount >= 5) {
+        sessionProbeCount = 0;
+        await checkSession();
+      }
+    }
     setTimeout(pollLoop, 1000);
   }
 
@@ -719,11 +948,11 @@
       if (elapsed) parts.push(elapsed + ' elapsed');
       if (remaining) parts.push(remaining + ' remaining');
       if (paused) parts.push('Resume to continue');
-      $('playDetail').textContent = parts.join(' · ');
+      $('playDetail').textContent = parts.join(' Â· ');
     } else {
       $('playDetail').textContent = state.fpp_ok
         ? 'Playback stopped or finished.'
-        : 'Waiting for FPP connection…';
+        : 'Waiting for FPP connectionâ€¦';
     }
     prev.disabled = !state.dj_mode || !transport.playing || !transport.has_previous;
     next.disabled = !state.dj_mode || !transport.playing || !transport.has_next;
@@ -864,9 +1093,13 @@
 
   async function logout() {
     try {
-      if (token) await api('/dj/api/lock', {});
+      await fetch('/dj/api/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
     } catch (e) { /* ignore */ }
-    authLost('Signed out.');
+    authLost('Logged out. This device is no longer authorized for DJ Mode.', true);
   }
 
   function previewVolume(value) {
@@ -1061,7 +1294,7 @@
     if (audioBuilder.id) body.id = audioBuilder.id;
     try {
       const r = await api('/dj/api/playlists/save', body);
-      if (r.status === 403 && r.data.locked) return;
+      if (r.status === 401) return;
       if (!r.data.ok) {
         toast(r.data.message || 'Could not save the playlist.', 'error');
         return;
@@ -1089,7 +1322,7 @@
     if (!window.confirm('Delete saved playlist "' + playlist.name + '"?')) return;
     try {
       const r = await api('/dj/api/playlists/delete', { id: playlist.id });
-      if (r.status === 403 && r.data.locked) return;
+      if (r.status === 401) return;
       if (!r.data.ok) {
         toast(r.data.message || 'Could not delete the playlist.', 'error');
         return;
@@ -1111,7 +1344,7 @@
       const r = await api('/dj/api/play/audio', {
         id: id, start_index: Number.isInteger(startIndex) ? startIndex : 0,
       });
-      if (r.status === 403 && r.data.locked) return;
+      if (r.status === 401) return;
       if (r.data.ok) {
         toast(r.data.message || 'Playing audio playlist', 'ok');
         await refreshState();
@@ -1159,7 +1392,7 @@
   async function playSequence(sequence) {
     try {
       const r = await api('/dj/api/play/sequence', { sequence: sequence });
-      if (r.status === 403 && r.data.locked) return;
+      if (r.status === 401) return;
       if (r.data.ok) {
         toast(r.data.message || 'Playing sequence', 'ok');
         await refreshState();
@@ -1325,7 +1558,7 @@
     if (showBuilder.id) body.id = showBuilder.id;
     try {
       const r = await api('/dj/api/shows/save', body);
-      if (r.status === 403 && r.data.locked) return;
+      if (r.status === 401) return;
       if (!r.data.ok) {
         toast(r.data.message || 'Could not save the show.', 'error');
         return;
@@ -1354,7 +1587,7 @@
     if (!window.confirm('Delete saved show "' + show.name + '"?')) return;
     try {
       const r = await api('/dj/api/shows/delete', { id: show.id });
-      if (r.status === 403 && r.data.locked) return;
+      if (r.status === 401) return;
       if (!r.data.ok) {
         toast(r.data.message || 'Could not delete the show.', 'error');
         return;
@@ -1374,7 +1607,7 @@
   async function playShow(id) {
     try {
       const r = await api('/dj/api/play/show', { id: id });
-      if (r.status === 403 && r.data.locked) return;
+      if (r.status === 401) return;
       if (r.data.ok) {
         toast(r.data.message || 'Playing show', 'ok');
         await refreshState();
@@ -1402,7 +1635,7 @@
       const shown = label || file.name;
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/dj/api/upload?filename=' + encodeURIComponent(file.name));
-      xhr.setRequestHeader('X-DJ-Token', token);
+      xhr.withCredentials = true;
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
       xhr.upload.onprogress = (event) => {
         if (!event.lengthComputable) return;
@@ -1429,8 +1662,8 @@
       toast('An upload is already in progress.', 'warn');
       return;
     }
-    if (!token) {
-      authLost('Enter the admin PIN again.');
+    if (!authenticated) {
+      authLost('Request access again before uploading.');
       return;
     }
     const allowed = ['.mp3', '.m4a', '.aac', '.flac', '.wav', '.ogg', '.oga', '.opus'];
@@ -1462,7 +1695,7 @@
         $('uploadStatus').textContent = 'Uploading ' + label + '\u2026';
         $('uploadProgressBar').style.width = '0%';
         const result = await uploadAudioFile(file, label);
-        if (result.status === 403 && result.data.locked) {
+        if (result.status === 401) {
           authLost(result.data.message);
           return;
         }
@@ -1540,7 +1773,7 @@
   async function transportAction(path, fallbackLabel) {
     try {
       const r = await api(path, {});
-      if (r.status === 403 && r.data.locked) return;
+      if (r.status === 401) return;
       if (r.data.ok) {
         toast(r.data.message || fallbackLabel, 'ok');
         await refreshState();
@@ -1565,8 +1798,13 @@
   }
 
   async function enterApp() {
+    if (authenticated) return;
+    authenticated = true;
+    accessAwaiting = false;
+    stopAccessPolling();
     $('loginView').hidden = true;
     $('app').hidden = false;
+    setLoginMessage('');
     renderAudioBuilder();
     renderShowBuilder();
     const loaded = await loadLibrary();
@@ -1577,46 +1815,15 @@
     await refreshState();
   }
 
-  /* ---------- login ---------- */
-  $('pinInput').addEventListener('input', () => {
-    const cleaned = $('pinInput').value.replace(/\D/g, '').slice(0, 6);
-    if ($('pinInput').value !== cleaned) $('pinInput').value = cleaned;
+  /* ---------- access request ---------- */
+  $('requestAccessBtn').addEventListener('click', requestAccess);
+  $('codeInput').addEventListener('input', () => {
+    const cleaned = $('codeInput').value.replace(/\D/g, '').slice(0, 6);
+    if ($('codeInput').value !== cleaned) $('codeInput').value = cleaned;
   });
-  $('loginForm').addEventListener('submit', async (event) => {
+  $('codeForm').addEventListener('submit', (event) => {
     event.preventDefault();
-    if ($('loginBtn').disabled) return;
-    const pinInput = $('pinInput');
-    const pin = pinInput.value.trim();
-    if (!/^\d{6}$/.test(pin)) {
-      $('loginMsg').textContent = 'Enter the six-digit admin PIN.';
-      pinInput.focus();
-      return;
-    }
-    $('loginBtn').disabled = true;
-    $('loginMsg').textContent = '';
-    try {
-      const res = await fetch('/dj/api/unlock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: pin }),
-      });
-      let data = {};
-      try { data = await res.json(); } catch (e) { /* ignore */ }
-      if (data.ok && typeof data.token === 'string' && data.token) {
-        token = data.token;
-        sessionStorage.setItem('djToken', token);
-        pinInput.value = '';
-        $('loginMsg').textContent = '';
-        await enterApp();
-      } else {
-        $('loginMsg').textContent = data.message || 'Wrong PIN.';
-        pinInput.select();
-      }
-    } catch (e) {
-      $('loginMsg').textContent = 'Could not contact the kiosk server.';
-    } finally {
-      $('loginBtn').disabled = false;
-    }
+    verifyAccessCode();
   });
 
   /* ---------- wiring ---------- */
@@ -1696,8 +1903,7 @@
   renderSequenceLibrary();
   renderSavedPlaylists();
   renderSavedShows();
-  if (token) enterApp();
-  else $('pinInput').focus();
+  initializeAccess();
   pollLoop();
 
 

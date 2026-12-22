@@ -886,6 +886,49 @@
   .dj-actions { display: grid; gap: 10px; margin-top: 16px; }
   .dj-actions button { min-height: 62px; font-size: 19px; }
 
+  /* DJ device authorization */
+  .djAccessList { display: grid; gap: 8px; margin-top: 4px; }
+  .djDeviceRow {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 12px; border: 1px solid rgba(32, 55, 42, .16);
+    border-radius: 12px; background: rgba(255, 255, 255, .6);
+  }
+  .djDeviceInfo { min-width: 0; text-align: left; }
+  .djDeviceIp { font-size: 19px; font-weight: 750; overflow-wrap: anywhere; }
+  .djDeviceSub { color: #52705e; font-size: 13px; }
+  .djDeviceRow button { flex: 0 0 auto; min-height: 40px; padding: 7px 14px; }
+  .djAccessEmpty { padding: 14px 10px; color: #52705e; text-align: center; }
+  .djPairingBox {
+    display: grid; justify-items: center; gap: 12px;
+    margin: 12px 0 4px; padding: 18px 14px;
+    border: 1px solid rgba(32, 55, 42, .16); border-radius: 14px;
+    background: rgba(255, 255, 255, .58); text-align: center;
+  }
+  .djPairingBox .row2 { width: 100%; margin-top: 2px; }
+  .djPairingUrl {
+    width: 100%; padding: 13px 12px; border-radius: 12px;
+    background: #173828; color: #fff7e6; font-size: clamp(20px, 4.6vw, 28px);
+    font-weight: 750; overflow-wrap: anywhere; user-select: all;
+  }
+  .djPairingIp {
+    padding: 10px 16px; border-radius: 12px; background: #173828;
+    color: #fff7e6; font-size: clamp(25px, 6vw, 36px); font-weight: 800;
+    overflow-wrap: anywhere;
+  }
+  .djPairingCode {
+    padding: 10px 18px; border-radius: 14px; background: #173828;
+    color: #ffd98d; font-size: clamp(38px, 9vw, 58px); font-weight: 850;
+    letter-spacing: .16em; line-height: 1.15; user-select: all;
+  }
+  .djPairingWait { display: flex; align-items: center; justify-content: center; gap: 9px; }
+  .djSpinner {
+    display: inline-block; width: 34px; height: 34px; flex: 0 0 auto;
+    border: 4px solid rgba(42, 96, 68, .2); border-top-color: #2a6044;
+    border-radius: 50%; animation: djAccessSpin .85s linear infinite;
+  }
+  .djSpinner.small { width: 20px; height: 20px; border-width: 3px; }
+  @keyframes djAccessSpin { to { transform: rotate(360deg); } }
+
   @media (orientation: landscape) and (min-width: 760px) {
     #grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     #grid button { min-height: clamp(76px, 17vh, 104px); }
@@ -1128,6 +1171,7 @@
         <button id="menuVolBtn" class="quiet">Volume</button>
         <button id="menuQueueBtn" class="quiet">Manage Queue</button>
         <button id="menuLightsBtn" class="quiet">Manage Lights</button>
+        <button id="menuDjBtn" class="quiet">DJ Mode</button>
         <button id="menuSettingsBtn" class="quiet">Settings</button>
         <button id="menuPowerBtn" class="quiet">Power</button>
         <button id="menuCloseBtn" class="quiet">Close Menu</button>
@@ -1285,6 +1329,65 @@
       </div>
     </div>
 
+    <div class="panel" id="djPane" style="display:none" inert aria-hidden="true">
+      <h2>DJ Mode</h2>
+      <p class="hint">Approved devices can open the DJ website without the Admin PIN.
+        Device access stays in temporary memory until revoked, logged out, or the kiosk restarts.</p>
+      <div id="djAccessMsg" class="formMsg" role="status" aria-live="polite"></div>
+      <p id="djAccessAvailability" class="hint" hidden></p>
+      <div id="djAccessListView">
+        <div class="pmSection">
+          <h3>Authenticated devices</h3>
+          <div id="djDeviceList" class="djAccessList"></div>
+        </div>
+        <div class="row2">
+          <button id="djAuthNewBtn" class="quiet" type="button">Authenticate New Device</button>
+          <button id="djExitModeBtn" class="quiet" type="button" hidden>Exit DJ Mode</button>
+        </div>
+      </div>
+      <div id="djPairingView" hidden>
+        <div id="djPairingLoading" class="djPairingBox">
+          <span class="djSpinner" aria-hidden="true"></span>
+          <p id="djPairingStatus">Preparing device authentication…</p>
+        </div>
+        <div id="djPairingInvite" class="djPairingBox" hidden>
+          <p class="hint">Open this address on the device you want to authenticate:</p>
+          <div id="djPairingUrl" class="djPairingUrl"></div>
+          <p class="djPairingWait"><span class="djSpinner small" aria-hidden="true"></span>
+            Waiting for a device to send an access request…</p>
+        </div>
+        <div id="djPairingRequest" class="djPairingBox" hidden>
+          <p class="hint">This device is requesting access to DJ Mode:</p>
+          <div id="djRequestIp" class="djPairingIp"></div>
+          <div class="row2">
+            <button id="djAllowBtn" class="quiet" type="button">Allow</button>
+            <button id="djDenyBtn" class="quiet" type="button">Deny</button>
+          </div>
+        </div>
+        <div id="djPairingCode" class="djPairingBox" hidden>
+          <p class="hint">Enter this access code on the requesting device:</p>
+          <div id="djPairingCodeValue" class="djPairingCode"></div>
+          <p id="djPairingCodeMeta" class="hint"></p>
+        </div>
+        <div class="row2">
+          <button id="djPairingCancelBtn" class="quiet" type="button">Cancel</button>
+        </div>
+      </div>
+      <div class="row2"><button id="djBackBtn" class="quiet" type="button">Back to Menu</button></div>
+    </div>
+
+    <div class="panel" id="djExitPane" style="display:none" inert aria-hidden="true">
+      <h2>Exit DJ Mode?</h2>
+      <p class="hint" id="djExitPrompt">The kiosk will be re-enabled.</p>
+      <p class="hint">Choose what should happen to songs guests already queued.</p>
+      <div class="dj-actions">
+        <button id="djExitResumeBtn" class="quiet" type="button">Resume guest queue</button>
+        <button id="djExitClearBtn" class="quiet" type="button">Clear guest queue</button>
+      </div>
+      <div id="djExitMsg" class="formMsg" role="status" aria-live="polite"></div>
+      <div class="row2"><button id="djExitBackBtn" class="quiet" type="button">Back to DJ Mode</button></div>
+    </div>
+
     <div class="panel" id="powerPane" style="display:none" inert aria-hidden="true">
       <h2>Power</h2>
       <h3 class="settingsSubhead">Kiosk Pi</h3>
@@ -1417,7 +1520,8 @@
   const visibilityIds = new WeakMap();
   const songAnimationIds = new WeakMap();
   const paneIds = ['pinPane', 'menuPane', 'settingsPane', 'pinChangePane', 'configPane',
-    'valueEditorPane', 'volPane', 'queuePane', 'lightsPane', 'powerPane', 'fppRebootPane',
+    'valueEditorPane', 'volPane', 'queuePane', 'lightsPane', 'djPane', 'djExitPane', 'powerPane',
+    'fppRebootPane',
     'powerConfirmPane', 'playlistPane'];
   const transitionDuration = 280;
   let toastTimer = null;
@@ -1559,6 +1663,7 @@
 
   function openModal() {
     $('kioskScreen').inert = true;
+    $('modal').style.zIndex = djOverlayShown ? '50' : '';
     transitionVisibility($('modal'), true, 'flex');
   }
 
@@ -1769,6 +1874,7 @@
   let startupComplete = false;
   let kioskStarted = false;
   let managerAfterUnlock = false;
+  let djOverlayAdmin = false;
 
   const keysEl = $('keys');
   ['1','2','3','4','5','6','7','8','9','Clear','0','Back'].forEach((k) => {
@@ -1787,6 +1893,7 @@
     clearTimeout(idleTimer);
     if (!startupComplete) return;
     idleTimer = setTimeout(() => {
+      if (djPairingActive) return;
       if (adminSession) lockNow('Admin menu locked after inactivity');
       else closeModal();
     }, adminIdleTimeoutSeconds * 1000);
@@ -1815,6 +1922,9 @@
   function closeModal() {
     if (!startupComplete) return Promise.resolve();
     clearTimeout(idleTimer);
+    stopDjAccessPolling();
+    endDjPairingLocal();
+    const returnToOverlay = djOverlayAdmin;
     editorTarget = null;
     editorReturnPane = null;
     editorDraft = '';
@@ -1828,6 +1938,18 @@
     closing.then(() => {
       if ($('modal').style.display !== 'none') return;
       hidePanes();
+      $('modal').style.zIndex = '';
+      if (returnToOverlay && djOverlayShown) {
+        djOverlayAdmin = false;
+        djOverlayStage = 'tap';
+        djOverlayPin = '';
+        djOverlayBusy = false;
+        $('djRecoveryPanel').hidden = true;
+        $('djTapView').hidden = false;
+        renderDjDots();
+        return;
+      }
+      djOverlayAdmin = false;
       if (!wakePending && startupComplete) {
         $('kioskScreen').inert = false;
         $('menuBtn').focus({ preventScroll: true });
@@ -1937,6 +2059,7 @@
 
   function showMenu(direction = -1) {
     if (!adminSession) return;
+    djOverlayAdmin = false;
     resetConfirmations();
     resetIdle();
     openModal();
@@ -1958,9 +2081,11 @@
   function tickAdmin() {
     if (!adminSession) return;
     const left = Math.ceil((adminSession.end - performance.now()) / 1000);
-    if (left <= 0) { lockNow('Admin menu locked again'); return; }
-    const m = Math.floor(left / 60), sec = left % 60;
-    const label = 'Menu locks in ' + m + ':' + (sec < 10 ? '0' : '') + sec;
+    if (left <= 0 && !djPairingActive) { lockNow('Admin menu locked again'); return; }
+    const m = Math.floor(Math.max(0, left) / 60), sec = Math.max(0, left) % 60;
+    const label = djPairingActive
+      ? 'Authentication in progress'
+      : 'Menu locks in ' + m + ':' + (sec < 10 ? '0' : '') + sec;
     $('menuCount').textContent = label;
     $('count').textContent = label;
     $('qCount').textContent = label;
@@ -3044,6 +3169,383 @@
     setInterval(refresh, 2000);
   }
 
+  /* ---------- DJ device authorization ---------- */
+  let djAccessBusy = false;
+  let djPairingActive = false;
+  let djPairingViewActive = false;
+  let djResultDismissing = false;
+  let djAccessPollTimer = null;
+  let djAccessPollBusy = false;
+  let djAccessData = { devices: [], public_url: null, dj_mode: false };
+  let djExitBusy = false;
+
+  function stopDjAccessPolling() {
+    clearInterval(djAccessPollTimer);
+    djAccessPollTimer = null;
+    djAccessPollBusy = false;
+  }
+
+  function syncDjAccessControls() {
+    const available = Boolean(djAccessData.public_url);
+    $('djAuthNewBtn').disabled = djAccessBusy || !available;
+    $('djAllowBtn').disabled = djAccessBusy;
+    $('djDenyBtn').disabled = djAccessBusy;
+    $('djPairingCancelBtn').disabled = djAccessBusy;
+    $('djExitModeBtn').disabled = djAccessBusy || djExitBusy;
+    Array.from($('djDeviceList').querySelectorAll('button')).forEach((button) => {
+      button.disabled = djAccessBusy;
+    });
+  }
+
+  function endDjPairingLocal() {
+    djPairingActive = false;
+    djPairingViewActive = false;
+    const pairingView = $('djPairingView');
+    if (pairingView) pairingView.hidden = true;
+    const listView = $('djAccessListView');
+    if (listView) listView.hidden = false;
+    if (adminSession) resetIdle();
+    syncDjAccessControls();
+  }
+
+  function showDjPairingStage(stage, url) {
+    djPairingViewActive = true;
+    $('djAccessListView').hidden = true;
+    $('djPairingView').hidden = false;
+    $('djPairingLoading').hidden = stage !== 'loading';
+    $('djPairingInvite').hidden = stage !== 'invite';
+    $('djPairingRequest').hidden = stage !== 'request';
+    $('djPairingCode').hidden = stage !== 'code';
+    if (stage === 'invite') {
+      $('djPairingUrl').textContent = url || '';
+    }
+    syncDjAccessControls();
+  }
+
+  function renderDjDeviceList() {
+    const list = $('djDeviceList');
+    list.textContent = '';
+    const devices = Array.isArray(djAccessData.devices) ? djAccessData.devices : [];
+    if (!devices.length) {
+      const empty = document.createElement('div');
+      empty.className = 'djAccessEmpty';
+      empty.textContent = 'No authenticated devices';
+      list.appendChild(empty);
+      syncDjAccessControls();
+      return;
+    }
+    devices.forEach((device) => {
+      const row = document.createElement('div');
+      row.className = 'djDeviceRow';
+      const info = document.createElement('div');
+      info.className = 'djDeviceInfo';
+      const ip = document.createElement('div');
+      ip.className = 'djDeviceIp';
+      ip.textContent = device.ip;
+      const sub = document.createElement('div');
+      sub.className = 'djDeviceSub';
+      const count = Number(device.sessions) || 1;
+      sub.textContent = count > 1 ? count + ' browser sessions' : 'Authenticated';
+      info.append(ip, sub);
+      const revoke = document.createElement('button');
+      revoke.type = 'button';
+      revoke.className = 'quiet';
+      revoke.textContent = 'Revoke';
+      revoke.addEventListener('click', () => revokeDjDevice(device.ip));
+      row.append(info, revoke);
+      list.appendChild(row);
+    });
+    syncDjAccessControls();
+  }
+
+  async function djAccessAction(action, payload, quiet) {
+    if (!adminSession) return null;
+    const body = Object.assign({ token: adminSession.token }, payload || {});
+    const r = await postJSON('/api/dj-access/' + action, body);
+    if (r.status === 403 && r.data.locked) {
+      if (!quiet) lockNow(r.data.message || 'Admin menu locked');
+      return null;
+    }
+    const seconds = Number(r.data.admin_seconds);
+    if (adminSession && Number.isFinite(seconds) && seconds > 0) {
+      adminSession.end = performance.now() + seconds * 1000;
+    }
+    return r;
+  }
+
+  function handleDjPairingSnapshot(pairing) {
+    if (!pairing) {
+      djResultDismissing = false;
+      if (djPairingViewActive) {
+        endDjPairingLocal();
+        $('djAccessMsg').textContent = 'Authentication ended.';
+      }
+      return;
+    }
+    const state = pairing.state;
+    const ip = pairing.ip || '';
+    if (state === 'waiting') {
+      djPairingActive = true;
+      showDjPairingStage('invite', djAccessData.public_url);
+      $('djPairingCodeValue').textContent = '';
+      return;
+    }
+    if (state === 'requested') {
+      djPairingActive = true;
+      showDjPairingStage('request');
+      $('djRequestIp').textContent = ip;
+      return;
+    }
+    if (state === 'code') {
+      djPairingActive = true;
+      showDjPairingStage('code');
+      $('djPairingCodeValue').textContent = String(pairing.code || '');
+      const seconds = Number(pairing.code_expires_in) || 0;
+      const left = Number(pairing.attempts_remaining);
+      $('djPairingCodeMeta').textContent = 'Code expires in ' + seconds + ' seconds' +
+        (Number.isFinite(left) ? ' · ' + left + ' wrong ' + (left === 1 ? 'try' : 'tries') + ' allowed' : '');
+      return;
+    }
+    if (djResultDismissing) return;
+    let message = 'Authentication ended.';
+    if (state === 'completed') message = 'Device ' + ip + ' is now authenticated.';
+    else if (state === 'expired' || state === 'failed') {
+      message = state === 'failed'
+        ? 'Too many incorrect codes. Start authentication again.'
+        : 'The authentication request expired.';
+    } else if (state === 'revoked') {
+      message = 'Access for ' + ip + ' was revoked.';
+    }
+    djResultDismissing = true;
+    $('djAccessMsg').textContent = message;
+    endDjPairingLocal();
+    djAccessAction('dismiss', {}, true).then((r) => {
+      djResultDismissing = false;
+      if (!r) return;
+      if (r.data.ok) applyDjAccessData(r.data);
+    }).catch(() => { djResultDismissing = false; });
+  }
+
+  function applyDjAccessData(data) {
+    if (!data || !data.ok) return;
+    djAccessData = {
+      devices: Array.isArray(data.devices) ? data.devices : [],
+      public_url: typeof data.public_url === 'string' ? data.public_url : null,
+      dj_mode: Boolean(data.dj_mode),
+    };
+    renderDjDeviceList();
+    $('djExitModeBtn').hidden = !djAccessData.dj_mode;
+    const unavailable = !djAccessData.public_url;
+    $('djAccessAvailability').hidden = !unavailable;
+    $('djAccessAvailability').textContent = unavailable
+      ? 'The DJ website is not available on the LAN. Check DJ_HOST, DJ_PORT and DJ_PUBLIC_URL.'
+      : '';
+    handleDjPairingSnapshot(data.pairing || null);
+    syncDjAccessControls();
+  }
+
+  async function pollDjAccessStatus() {
+    if (!adminSession || activePane !== 'djPane' || djAccessPollBusy ||
+        djAccessBusy || djResultDismissing) return;
+    djAccessPollBusy = true;
+    try {
+      const r = await djAccessAction('status', {}, true);
+      if (r && r.data.ok) applyDjAccessData(r.data);
+    } catch (e) {
+      // Keep the current DJ Mode pane if the local server is briefly unavailable.
+    } finally {
+      djAccessPollBusy = false;
+    }
+  }
+
+  function showDjPane(overlayAdmin) {
+    if (!adminSession) return;
+    resetConfirmations();
+    stopDjAccessPolling();
+    djOverlayAdmin = Boolean(overlayAdmin);
+    djAccessBusy = false;
+    djPairingActive = false;
+    djPairingViewActive = false;
+    djResultDismissing = false;
+    djAccessData = { devices: [], public_url: null, dj_mode: false };
+    $('djAccessMsg').textContent = '';
+    $('djAccessAvailability').hidden = true;
+    $('djAccessListView').hidden = false;
+    $('djPairingView').hidden = true;
+    $('djBackBtn').textContent = overlayAdmin ? 'Close' : 'Back to Menu';
+    renderDjDeviceList();
+    resetIdle();
+    openModal();
+    showPane('djPane', 1);
+    startSessionTimer();
+    pollDjAccessStatus();
+    djAccessPollTimer = setInterval(pollDjAccessStatus, 1000);
+  }
+
+  async function startDjPairing() {
+    if (djAccessBusy || !adminSession || !djAccessData.public_url) return;
+    resetIdle();
+    djAccessBusy = true;
+    djPairingActive = true;
+    djResultDismissing = false;
+    $('djAccessMsg').textContent = '';
+    showDjPairingStage('loading');
+    try {
+      const r = await djAccessAction('start', {});
+      if (!r) return;
+      if (r.data.ok) {
+        applyDjAccessData(r.data);
+      } else {
+        endDjPairingLocal();
+        $('djAccessMsg').textContent = r.data.message || 'Could not start device authentication.';
+      }
+    } catch (e) {
+      endDjPairingLocal();
+      $('djAccessMsg').textContent = 'Could not contact the kiosk server.';
+    } finally {
+      djAccessBusy = false;
+      syncDjAccessControls();
+    }
+  }
+
+  async function allowDjRequest() {
+    if (djAccessBusy || !djPairingActive) return;
+    resetIdle();
+    djAccessBusy = true;
+    syncDjAccessControls();
+    try {
+      const r = await djAccessAction('allow', {});
+      if (!r) return;
+      if (r.data.ok) applyDjAccessData(r.data);
+      else $('djAccessMsg').textContent = r.data.message || 'Could not allow the request.';
+    } catch (e) {
+      $('djAccessMsg').textContent = 'Could not contact the kiosk server.';
+    } finally {
+      djAccessBusy = false;
+      syncDjAccessControls();
+    }
+  }
+
+  async function denyDjRequest() {
+    if (djAccessBusy || !djPairingActive) return;
+    resetIdle();
+    djAccessBusy = true;
+    syncDjAccessControls();
+    try {
+      const r = await djAccessAction('deny', {});
+      if (!r) return;
+      if (r.data.ok) {
+        endDjPairingLocal();
+        $('djAccessMsg').textContent = 'The access request was denied.';
+        applyDjAccessData(r.data);
+      } else {
+        $('djAccessMsg').textContent = r.data.message || 'Could not deny the request.';
+      }
+    } catch (e) {
+      $('djAccessMsg').textContent = 'Could not contact the kiosk server.';
+    } finally {
+      djAccessBusy = false;
+      syncDjAccessControls();
+    }
+  }
+
+  async function cancelDjPairing() {
+    if (djAccessBusy || !adminSession) return false;
+    resetIdle();
+    djAccessBusy = true;
+    syncDjAccessControls();
+    try {
+      const r = await djAccessAction('cancel', {});
+      if (r && r.data.ok) {
+        endDjPairingLocal();
+        $('djAccessMsg').textContent = 'Authentication cancelled.';
+        applyDjAccessData(r.data);
+        return true;
+      }
+    } catch (e) {
+      // Leave the pairing to expire if the server cannot be reached.
+    } finally {
+      djAccessBusy = false;
+      syncDjAccessControls();
+    }
+    return false;
+  }
+
+  async function revokeDjDevice(ip) {
+    if (djAccessBusy || !adminSession) return;
+    resetIdle();
+    djAccessBusy = true;
+    syncDjAccessControls();
+    try {
+      const r = await djAccessAction('revoke', { ip: ip });
+      if (!r) return;
+      if (r.data.ok) {
+        applyDjAccessData(r.data);
+        $('djAccessMsg').textContent = 'Access revoked for ' + ip + '.';
+      } else {
+        $('djAccessMsg').textContent = r.data.message || 'Could not revoke the device.';
+      }
+    } catch (e) {
+      $('djAccessMsg').textContent = 'Could not contact the kiosk server.';
+    } finally {
+      djAccessBusy = false;
+      syncDjAccessControls();
+    }
+  }
+
+  async function leaveDjPane() {
+    if (djAccessBusy) return;
+    if (djPairingActive || djPairingViewActive) {
+      await cancelDjPairing();
+    }
+    if (djOverlayAdmin) lockNow('');
+    else showMenu(-1);
+  }
+
+  function showDjExitPane() {
+    if (!adminSession) return;
+    resetIdle();
+    const count = lastState && Array.isArray(lastState.queue) ? lastState.queue.length : 0;
+    $('djExitPrompt').textContent = count > 0
+      ? 'DJ Mode will end and the kiosk will be re-enabled. ' + count +
+        ' guest song' + (count === 1 ? ' is' : 's are') + ' waiting in the queue.'
+      : 'DJ Mode will end and the kiosk will be re-enabled. The guest queue is empty.';
+    $('djExitMsg').textContent = '';
+    showPane('djExitPane', 1);
+    startSessionTimer();
+  }
+
+  async function finishDjModeExit(queueChoice) {
+    if (djExitBusy || !adminSession) return;
+    djExitBusy = true;
+    $('djExitResumeBtn').disabled = true;
+    $('djExitClearBtn').disabled = true;
+    $('djExitBackBtn').disabled = true;
+    $('djExitMsg').textContent = '';
+    try {
+      const r = await postJSON('/api/dj-mode/disable', {
+        token: adminSession.token, queue: queueChoice,
+      });
+      if (r.data.ok) {
+        sessionStorage.setItem('songkioskDjResumed', '1');
+        location.reload();
+        return;
+      }
+      if (r.status === 403 && r.data.locked) {
+        lockNow(r.data.message || 'Admin menu locked');
+        return;
+      }
+      $('djExitMsg').textContent = r.data.message || 'Could not exit DJ Mode.';
+    } catch (e) {
+      $('djExitMsg').textContent = 'Could not contact the kiosk server.';
+    } finally {
+      djExitBusy = false;
+      $('djExitResumeBtn').disabled = false;
+      $('djExitClearBtn').disabled = false;
+      $('djExitBackBtn').disabled = false;
+    }
+  }
+
   /* ---------- DJ mode disabled screen ---------- */
   let djOverlayShown = false;
   let djOverlayStage = 'tap';
@@ -3155,24 +3657,32 @@
     setDjRecoveryBusy(true);
     const entered = djOverlayPin;
     try {
-      const r = await postJSON('/api/dj-recovery', { pin: entered });
-      if (r.data.ok && r.data.pin_ok) {
-        setDjRecoveryBusy(false);
-        djOverlayStage = 'queue';
-        $('djPinStep').hidden = true;
-        $('djQueueStep').hidden = false;
-        const count = Number(r.data.queue_count) || 0;
-        $('djQueuePrompt').textContent = count > 0
-          ? 'DJ Mode will end and the kiosk will be re-enabled. ' + count +
-            ' guest song' + (count === 1 ? ' is' : 's are') + ' waiting in the queue.'
-          : 'DJ Mode will end and the kiosk will be re-enabled. The guest queue is empty.';
-        $('djQueueMsg').textContent = '';
-        $('djResumeBtn').focus({ preventScroll: true });
+      const r = await postJSON('/api/unlock', { pin: entered, scope: 'admin' });
+      const seconds = Number(r.data.seconds);
+      const idleTimeout = Number(r.data.idle_timeout);
+      if (r.data.ok && typeof r.data.token === 'string' && r.data.token &&
+          Number.isFinite(seconds) && seconds > 0 && Number.isFinite(idleTimeout) &&
+          idleTimeout >= 5) {
+        adminSession = {
+          token: r.data.token,
+          end: performance.now() + seconds * 1000,
+          min: Number(r.data.min),
+          max: Number(r.data.max),
+          step: Number(r.data.step),
+        };
+        adminIdleTimeoutSeconds = idleTimeout;
+        djOverlayPin = '';
+        djOverlayStage = 'admin';
+        djOverlayBusy = false;
+        renderDjDots();
+        $('djTapView').hidden = true;
+        $('djRecoveryPanel').hidden = true;
+        showDjPane(true);
         return;
       }
       djOverlayPin = '';
       renderDjDots();
-      $('djPinMsg').textContent = r.data.message || 'Wrong PIN';
+      $('djPinMsg').textContent = r.data.message || 'PIN could not be verified';
     } catch (e) {
       djOverlayPin = '';
       renderDjDots();
@@ -3328,8 +3838,18 @@
   $('menuVolBtn').addEventListener('click', () => showVolPane(fppVolume));
   $('menuQueueBtn').addEventListener('click', showQueuePane);
   $('menuLightsBtn').addEventListener('click', showLightsPane);
+  $('menuDjBtn').addEventListener('click', () => showDjPane(false));
   $('menuSettingsBtn').addEventListener('click', showSettingsPane);
   $('menuPowerBtn').addEventListener('click', showPowerPane);
+  $('djBackBtn').addEventListener('click', leaveDjPane);
+  $('djAuthNewBtn').addEventListener('click', startDjPairing);
+  $('djAllowBtn').addEventListener('click', allowDjRequest);
+  $('djDenyBtn').addEventListener('click', denyDjRequest);
+  $('djPairingCancelBtn').addEventListener('click', cancelDjPairing);
+  $('djExitModeBtn').addEventListener('click', showDjExitPane);
+  $('djExitResumeBtn').addEventListener('click', () => finishDjModeExit('resume'));
+  $('djExitClearBtn').addEventListener('click', () => finishDjModeExit('clear'));
+  $('djExitBackBtn').addEventListener('click', () => showDjPane(djOverlayAdmin));
   $('settingsSaveBtn').addEventListener('click', saveSettings);
   $('timeSaveBtn').addEventListener('click', saveTimeSettings);
   [

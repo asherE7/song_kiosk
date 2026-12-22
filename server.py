@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import tempfile
 import threading
@@ -18,6 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -45,7 +47,15 @@ PORT = 8080                       # port this kiosk server listens on
 # keep it local, or DJ_PORT=0 to disable it in check_config.
 DJ_HOST = os.environ.get("DJ_HOST", "0.0.0.0")
 DJ_PORT = _env_int("DJ_PORT", 8081)
-DJ_SESSION_SECONDS = 12 * 60 * 60  # how long a DJ PIN login stays valid
+# Optional address shown in the kiosk pairing screen, for installations where
+# the Pi has more than one LAN address or is reached by hostname.
+DJ_PUBLIC_URL = os.environ.get("DJ_PUBLIC_URL", "").strip().rstrip("/")
+DJ_ACCESS_PAIRING_SECONDS = 5 * 60
+DJ_ACCESS_CODE_SECONDS = 2 * 60
+DJ_ACCESS_RESULT_SECONDS = 30
+DJ_ACCESS_MAX_ATTEMPTS = 5
+DJ_ACCESS_COOKIE = "songkiosk_dj_session"
+DJ_ACCESS_REQUEST_COOKIE = "songkiosk_dj_request"
 DJ_MAX_AUDIO_MB = _env_int("DJ_MAX_AUDIO_MB", 200)
 DJ_MAX_AUDIO_BYTES = (DJ_MAX_AUDIO_MB or 0) * 1024 * 1024
 MAX_QUEUE = 8                     # most songs that can wait in the queue
@@ -120,6 +130,14 @@ latest = {"ok": False, "status": "unknown", "playlist": None, "volume": None,
 tokens = {}          # unlock token -> (time it expires, scope)
 pin_state = {"fails": 0, "locked_until": 0.0}
 flags = {"paused": False}   # True while the queue is on hold
+
+# DJ device authorization is intentionally memory-only: sessions and pairing
+# requests disappear when the service stops or the kiosk reboots.
+dj_access_lock = threading.RLock()
+dj_access_state = {
+    "sessions": {},   # DJ session token -> {ip, created_at, last_seen}
+    "pairing": None,  # active approval window or a short-lived terminal result
+}
 
 # DJ mode. dj_state is persisted to dj_data.json; dj_control_lock serializes
 # all FPP start/stop operations between the kiosk worker and DJ commands.
@@ -491,6 +509,12 @@ def check_config():
     if (isinstance(DJ_MAX_AUDIO_MB, bool) or not isinstance(DJ_MAX_AUDIO_MB, int) or
             not 1 <= DJ_MAX_AUDIO_MB <= 2048):
         raise SystemExit("Set DJ_MAX_AUDIO_MB to a whole number between 1 and 2048.")
+    if DJ_PUBLIC_URL:
+        parsed = urllib.parse.urlsplit(DJ_PUBLIC_URL)
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname or
+                parsed.username is not None or parsed.password is not None or
+                parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+            raise SystemExit("Set DJ_PUBLIC_URL to a base URL such as http://192.168.1.20:8081.")
 
 
 def to_int(value):
@@ -1993,13 +2017,8 @@ def enable_dj_mode():
         return {"warning": warning, "message": message}
 
 
-def _dj_revoke_sessions_locked():
-    with lock:
-        for token in [token for token, (_, scope) in tokens.items() if scope == "dj"]:
-            del tokens[token]
-
-
-def disable_dj_mode(clear_queue, revoke_sessions=False):
+def disable_dj_mode(clear_queue):
+    """End DJ Mode without changing any paired device authorizations."""
     with dj_control_lock:
         with dj_lock:
             previous = copy.deepcopy(dj_state)
@@ -2078,8 +2097,6 @@ def disable_dj_mode(clear_queue, revoke_sessions=False):
                 latest.update(status="idle", playlist=None, playlist_index=None,
                               seconds_elapsed=None, seconds_remaining=None,
                               queue_error=None)
-        if revoke_sessions:
-            _dj_revoke_sessions_locked()
         with dj_lock:
             dj_runtime.update(
                 enter_error=None, last_error=None,
@@ -3000,8 +3017,8 @@ def worker():
 
 
 def try_unlock(pin, scope):
-    """Check the shared PIN for startup access, admin, or a DJ session."""
-    if scope not in ("admin", "startup", "dj"):
+    """Check the shared PIN for startup or local kiosk admin access."""
+    if scope not in ("admin", "startup"):
         return {"ok": False, "message": "Bad request"}, 400
     now = time.monotonic()
     with lock:
@@ -3014,7 +3031,7 @@ def try_unlock(pin, scope):
                 del tokens[t]
             if scope == "startup":
                 return {"ok": True, "scope": "startup"}, 200
-            seconds = DJ_SESSION_SECONDS if scope == "dj" else ADMIN_SESSION_SECONDS
+            seconds = ADMIN_SESSION_SECONDS
             token = secrets.token_hex(16)
             tokens[token] = (now + seconds, scope)
             reply = {"ok": True, "token": token, "seconds": seconds, "scope": scope}
@@ -3045,7 +3062,26 @@ def token_ok(token, scope):
         if now >= exp:
             del tokens[token]
             return False
-        return scope in ("admin", "dj") and tscope == scope
+        return tscope == scope
+
+
+def refresh_token(token, scope):
+    """Extend a live token and return its new lifetime in seconds."""
+    if not isinstance(token, str):
+        return None
+    now = time.monotonic()
+    with lock:
+        entry = tokens.get(token)
+        if entry is None:
+            return None
+        exp, tscope = entry
+        if now >= exp or tscope != scope:
+            return None
+        seconds = ADMIN_SESSION_SECONDS if scope == "admin" else 0
+        if not seconds:
+            return None
+        tokens[token] = (now + seconds, scope)
+        return seconds
 
 
 def consume_token(token, scope):
@@ -3059,6 +3095,378 @@ def consume_token(token, scope):
             return False
         exp, tscope = entry
         return now < exp and tscope == "admin" and scope == "admin"
+
+
+def normalize_client_ip(value):
+    """Return a stable IP for display and binding, using the peer address only."""
+    if not isinstance(value, str) or not value.strip():
+        return "unknown"
+    raw = value.strip()
+    if "%" in raw:
+        raw = raw.split("%", 1)[0]
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    try:
+        address = ipaddress.ip_address(raw)
+    except ValueError:
+        return raw[:64]
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return address.compressed
+
+
+def detect_lan_ipv4():
+    """Find the Pi address used for its default LAN route, without sending data."""
+    targets = []
+    try:
+        fpp_host = urllib.parse.urlsplit(FPP_URL).hostname
+        if fpp_host:
+            targets.append(fpp_host)
+    except ValueError:
+        pass
+    targets.extend(("192.0.2.1", "8.8.8.8"))
+    for target in targets:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.settimeout(0.25)
+                probe.connect((target, 80))
+                address = ipaddress.ip_address(probe.getsockname()[0])
+        except (OSError, ValueError):
+            continue
+        if not (address.is_loopback or address.is_unspecified or address.is_link_local):
+            return address.compressed
+    try:
+        addresses = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except OSError:
+        addresses = []
+    for entry in addresses:
+        try:
+            address = ipaddress.ip_address(entry[4][0])
+        except (IndexError, ValueError):
+            continue
+        if not (address.is_loopback or address.is_unspecified or address.is_link_local):
+            return address.compressed
+    return None
+
+
+def dj_public_url():
+    """Return the LAN URL shown on the kiosk, or None when it is not reachable."""
+    if not DJ_PORT:
+        return None
+    bind_host = DJ_HOST.strip().lower()
+    if bind_host in ("", "localhost"):
+        return None
+    try:
+        bind_address = ipaddress.ip_address(bind_host)
+    except ValueError:
+        bind_address = None
+    if bind_address is not None and (bind_address.is_loopback or bind_address.is_unspecified):
+        if bind_address.is_loopback:
+            return None
+        host = None
+    elif bind_address is not None:
+        host = bind_host
+    else:
+        host = None
+    if DJ_PUBLIC_URL:
+        return DJ_PUBLIC_URL + "/"
+    if host is None:
+        host = detect_lan_ipv4()
+    if not host:
+        return None
+    if ":" in host and not host.startswith("["):
+        host = "[" + host + "]"
+    return "http://%s:%d/" % (host, DJ_PORT)
+
+
+DJ_ACCESS_ACTIVE_STATES = ("waiting", "requested", "code")
+
+
+def _dj_hash_secret(secret):
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
+def _dj_flow_matches(pairing, secret):
+    if not isinstance(secret, str) or not secret or not pairing.get("flow_hash"):
+        return False
+    return hmac.compare_digest(pairing["flow_hash"], _dj_hash_secret(secret))
+
+
+def _dj_seconds_remaining(deadline, now):
+    return max(0, int(deadline - now + 0.999))
+
+
+def _dj_access_cleanup_locked(now):
+    pairing = dj_access_state["pairing"]
+    if pairing is None or now < pairing["expires_at"]:
+        return
+    if pairing["state"] in DJ_ACCESS_ACTIVE_STATES:
+        pairing.update(
+            state="expired", code=None, code_expires_at=None,
+            expires_at=now + DJ_ACCESS_RESULT_SECONDS)
+    else:
+        dj_access_state["pairing"] = None
+
+
+def _dj_access_pairing_snapshot_locked(pairing, now):
+    snapshot = {
+        "state": pairing["state"],
+        "expires_in": _dj_seconds_remaining(pairing["expires_at"], now),
+    }
+    if pairing.get("ip"):
+        snapshot["ip"] = pairing["ip"]
+    if pairing["state"] == "code":
+        snapshot.update(
+            code=pairing["code"],
+            code_expires_in=_dj_seconds_remaining(pairing["code_expires_at"], now),
+            attempts_remaining=max(
+                0, DJ_ACCESS_MAX_ATTEMPTS - pairing.get("attempts", 0)),
+        )
+    return snapshot
+
+
+def _dj_access_devices_locked():
+    grouped = {}
+    for session in dj_access_state["sessions"].values():
+        entry = grouped.setdefault(session["ip"], {
+            "ip": session["ip"], "sessions": 0, "created_at": session["created_at"],
+        })
+        entry["sessions"] += 1
+        entry["created_at"] = min(entry["created_at"], session["created_at"])
+    return [
+        {"ip": entry["ip"], "sessions": entry["sessions"]}
+        for entry in sorted(grouped.values(), key=lambda value: (value["created_at"], value["ip"]))
+    ]
+
+
+def _dj_access_session_ok_locked(token, ip, now):
+    if not isinstance(token, str) or not token:
+        return False
+    session = dj_access_state["sessions"].get(token)
+    if session is None or session["ip"] != ip:
+        return False
+    session["last_seen"] = now
+    return True
+
+
+def dj_access_admin_status(now=None):
+    now = time.monotonic() if now is None else now
+    with dj_access_lock:
+        _dj_access_cleanup_locked(now)
+        pairing = dj_access_state["pairing"]
+        snapshot = None
+        if pairing is not None and pairing["state"] not in ("denied", "cancelled"):
+            snapshot = _dj_access_pairing_snapshot_locked(pairing, now)
+        devices = _dj_access_devices_locked()
+    return {
+        "ok": True,
+        "pairing": snapshot,
+        "devices": devices,
+        "dj_mode": dj_mode_active(),
+        "public_url": dj_public_url(),
+    }
+
+
+def dj_access_start():
+    url = dj_public_url()
+    if not url:
+        raise DJError(
+            "The DJ website is not available on the LAN. Check DJ_HOST, DJ_PORT and DJ_PUBLIC_URL.",
+            409)
+    now = time.monotonic()
+    with dj_access_lock:
+        dj_access_state["pairing"] = {
+            "state": "waiting", "ip": None, "flow_hash": None,
+            "created_at": now, "expires_at": now + DJ_ACCESS_PAIRING_SECONDS,
+            "code": None, "code_expires_at": None, "attempts": 0, "url": url,
+        }
+        snapshot = _dj_access_pairing_snapshot_locked(dj_access_state["pairing"], now)
+    return {"ok": True, "pairing": snapshot}
+
+
+def dj_access_request(flow_secret, ip):
+    now = time.monotonic()
+    with dj_access_lock:
+        _dj_access_cleanup_locked(now)
+        pairing = dj_access_state["pairing"]
+        if pairing is None or pairing["state"] not in DJ_ACCESS_ACTIVE_STATES:
+            raise DJError(
+                "No approval session is open. Ask the kiosk operator to select Authenticate New Device.",
+                409)
+        if pairing["state"] == "waiting":
+            new_secret = secrets.token_urlsafe(32)
+            pairing.update(
+                state="requested", ip=ip, flow_hash=_dj_hash_secret(new_secret),
+                code=None, code_expires_at=None, attempts=0)
+            return {
+                "ok": True, "state": "requested", "ip": ip,
+                "expires_in": _dj_seconds_remaining(pairing["expires_at"], now),
+                "_set_request_cookie": new_secret,
+            }
+        if _dj_flow_matches(pairing, flow_secret) and pairing.get("ip") == ip:
+            reply = {
+                "ok": True, "state": pairing["state"], "ip": ip,
+                "expires_in": _dj_seconds_remaining(pairing["expires_at"], now),
+            }
+            if pairing["state"] == "code":
+                reply.update(
+                    code_expires_in=_dj_seconds_remaining(pairing["code_expires_at"], now),
+                    attempts_remaining=max(
+                        0, DJ_ACCESS_MAX_ATTEMPTS - pairing.get("attempts", 0)),
+                )
+            return reply
+        raise DJError("The kiosk is already reviewing another access request.", 409)
+
+
+def dj_access_client_status(flow_secret, ip, session_token, now=None):
+    now = time.monotonic() if now is None else now
+    with dj_access_lock:
+        if _dj_access_session_ok_locked(session_token, ip, now):
+            return {"ok": True, "authenticated": True, "state": "authenticated", "ip": ip}
+        _dj_access_cleanup_locked(now)
+        pairing = dj_access_state["pairing"]
+        reply = {"ok": True, "authenticated": False, "state": "idle", "ip": ip}
+        if pairing is None or not _dj_flow_matches(pairing, flow_secret) or pairing.get("ip") != ip:
+            return reply
+        state = pairing["state"]
+        reply["state"] = state
+        if state in DJ_ACCESS_ACTIVE_STATES:
+            reply["expires_in"] = _dj_seconds_remaining(pairing["expires_at"], now)
+            if state == "code":
+                reply.update(
+                    code_expires_in=_dj_seconds_remaining(pairing["code_expires_at"], now),
+                    attempts_remaining=max(
+                        0, DJ_ACCESS_MAX_ATTEMPTS - pairing.get("attempts", 0)),
+                )
+        elif state == "denied":
+            reply["message"] = "The kiosk operator denied this access request."
+        elif state == "cancelled":
+            reply["message"] = "The access request was cancelled on the kiosk."
+        elif state == "revoked":
+            reply["message"] = "Access for this device was revoked on the kiosk."
+        elif state == "expired":
+            reply["message"] = "The access request expired. Ask the kiosk operator to start again."
+        elif state == "failed":
+            reply["message"] = "Too many incorrect codes. Ask the kiosk operator to start again."
+        else:
+            reply["state"] = "idle"
+        return reply
+
+
+def dj_access_verify(flow_secret, ip, raw_code):
+    code = raw_code.strip().replace(" ", "").replace("-", "") if isinstance(raw_code, str) else ""
+    now = time.monotonic()
+    with dj_access_lock:
+        _dj_access_cleanup_locked(now)
+        pairing = dj_access_state["pairing"]
+        if (pairing is None or pairing["state"] != "code" or
+                not _dj_flow_matches(pairing, flow_secret) or pairing.get("ip") != ip):
+            if pairing is not None and pairing["state"] in (
+                    "denied", "cancelled", "expired", "failed", "revoked"):
+                reply = {"ok": False, "state": pairing["state"]}
+            else:
+                reply = {"ok": False, "state": "idle"}
+            reply["message"] = "This access code is no longer active. Start again from the kiosk."
+            return reply, 409
+        if len(code) != 6 or not code.isascii() or not code.isdigit():
+            return {
+                "ok": False, "state": "code",
+                "message": "Enter the six-digit access code shown on the kiosk.",
+                "attempts_remaining": max(
+                    0, DJ_ACCESS_MAX_ATTEMPTS - pairing.get("attempts", 0)),
+            }, 400
+        if not hmac.compare_digest(code, pairing["code"]):
+            pairing["attempts"] = pairing.get("attempts", 0) + 1
+            remaining = DJ_ACCESS_MAX_ATTEMPTS - pairing["attempts"]
+            if remaining <= 0:
+                pairing.update(
+                    state="failed", code=None, code_expires_at=None,
+                    expires_at=now + DJ_ACCESS_RESULT_SECONDS)
+                return {
+                    "ok": False, "state": "failed", "attempts_remaining": 0,
+                    "message": "Too many incorrect codes. Ask the kiosk operator to start again.",
+                }, 403
+            word = "try" if remaining == 1 else "tries"
+            return {
+                "ok": False, "state": "code", "attempts_remaining": remaining,
+                "message": "Incorrect access code (%d %s left)." % (remaining, word),
+            }, 403
+        session_token = secrets.token_urlsafe(32)
+        dj_access_state["sessions"][session_token] = {
+            "ip": ip, "created_at": now, "last_seen": now,
+        }
+        pairing.update(
+            state="completed", code=None, code_expires_at=None,
+            expires_at=now + DJ_ACCESS_RESULT_SECONDS)
+        return {
+            "ok": True, "authenticated": True, "state": "authenticated", "ip": ip,
+            "_set_session_cookie": session_token,
+        }, 200
+
+
+def dj_access_session_valid(session_token, ip):
+    with dj_access_lock:
+        return _dj_access_session_ok_locked(session_token, ip, time.monotonic())
+
+
+def dj_access_logout(session_token):
+    if not isinstance(session_token, str):
+        return
+    with dj_access_lock:
+        dj_access_state["sessions"].pop(session_token, None)
+
+
+def dj_access_allow():
+    now = time.monotonic()
+    with dj_access_lock:
+        _dj_access_cleanup_locked(now)
+        pairing = dj_access_state["pairing"]
+        if pairing is None or pairing["state"] != "requested":
+            raise DJError("There is no pending device request to allow.", 409)
+        code = "%06d" % secrets.randbelow(1000000)
+        pairing.update(
+            state="code", code=code,
+            code_expires_at=now + DJ_ACCESS_CODE_SECONDS,
+            expires_at=now + DJ_ACCESS_CODE_SECONDS, attempts=0)
+        snapshot = _dj_access_pairing_snapshot_locked(pairing, now)
+    return {"ok": True, "pairing": snapshot}
+
+
+def dj_access_end_pairing(state_name):
+    now = time.monotonic()
+    with dj_access_lock:
+        _dj_access_cleanup_locked(now)
+        pairing = dj_access_state["pairing"]
+        if pairing is None:
+            return
+        if pairing["state"] in DJ_ACCESS_ACTIVE_STATES:
+            pairing.update(
+                state=state_name, code=None, code_expires_at=None,
+                expires_at=now + DJ_ACCESS_RESULT_SECONDS)
+        else:
+            dj_access_state["pairing"] = None
+
+
+def dj_access_revoke(ip):
+    if not isinstance(ip, str) or not ip.strip():
+        raise DJError("Choose a device to revoke.", 400)
+    ip = normalize_client_ip(ip)
+    now = time.monotonic()
+    with dj_access_lock:
+        _dj_access_cleanup_locked(now)
+        tokens_to_remove = [
+            token for token, session in dj_access_state["sessions"].items()
+            if session["ip"] == ip
+        ]
+        for token in tokens_to_remove:
+            del dj_access_state["sessions"][token]
+        pairing = dj_access_state["pairing"]
+        if (pairing is not None and pairing["state"] in DJ_ACCESS_ACTIVE_STATES and
+                pairing.get("ip") == ip):
+            pairing.update(
+                state="revoked", code=None, code_expires_at=None,
+                expires_at=now + DJ_ACCESS_RESULT_SECONDS)
+    return {"ok": True, "removed": len(tokens_to_remove)}
 
 
 def start_power_action(action):
@@ -3119,12 +3527,14 @@ class Handler(BaseHTTPRequestHandler):
             "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
         super().end_headers()
 
-    def send_json(self, obj, code=200):
+    def send_json(self, obj, code=200, headers=None):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for name, value in headers or ():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -3231,7 +3641,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/dj-recovery":
             self.handle_dj_recovery(data)
             return
-        if dj_mode_active() and path != "/api/lock":
+        dj_access_path = path.startswith("/api/dj-access/")
+        if (dj_mode_active() and path not in (
+                "/api/lock", "/api/unlock", "/api/dj-mode/disable") and
+                not dj_access_path):
             self.send_json({
                 "ok": False, "dj_mode": True,
                 "message": "The kiosk is disabled while DJ Mode is active.",
@@ -3274,6 +3687,10 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_power(data, path.rsplit("/", 1)[-1])
         elif path.startswith("/api/fpp-power/"):
             self.handle_fpp_power(data, path.rsplit("/", 1)[-1])
+        elif path.startswith("/api/dj-access/"):
+            self.handle_dj_access(data, path.rsplit("/", 1)[-1])
+        elif path == "/api/dj-mode/disable":
+            self.handle_dj_mode_disable(data)
         else:
             self.send_error(404)
 
@@ -3301,7 +3718,7 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
         try:
-            result = disable_dj_mode(queue_choice == "clear", revoke_sessions=True)
+            result = disable_dj_mode(queue_choice == "clear")
         except DJError as exc:
             self.send_json({"ok": False, "message": str(exc)}, exc.status)
             return
@@ -3309,6 +3726,84 @@ class Handler(BaseHTTPRequestHandler):
             "ok": True,
             "dj_mode": False,
             "queue_cleared": queue_choice == "clear",
+            "warning": result["warning"],
+            "message": result["message"],
+        })
+
+    def handle_dj_access(self, data, action):
+        token = data.get("token")
+        if not token_ok(token, "admin"):
+            self.send_json({
+                "ok": False, "locked": True, "message": "Admin menu locked.",
+            }, 403)
+            return
+        try:
+            touch_session = False
+            if action == "status":
+                result = dj_access_admin_status()
+                pairing = result.get("pairing")
+                touch_session = bool(
+                    pairing and pairing["state"] in DJ_ACCESS_ACTIVE_STATES)
+            elif action == "start":
+                result = dj_access_admin_status()
+                started = dj_access_start()
+                result.update(started)
+                touch_session = True
+            elif action == "allow":
+                result = dj_access_admin_status()
+                allowed = dj_access_allow()
+                result["pairing"] = allowed["pairing"]
+                touch_session = True
+            elif action == "deny":
+                dj_access_end_pairing("denied")
+                result = dj_access_admin_status()
+                result["pairing"] = None
+                touch_session = True
+            elif action == "cancel":
+                dj_access_end_pairing("cancelled")
+                result = dj_access_admin_status()
+                result["pairing"] = None
+                touch_session = True
+            elif action == "revoke":
+                revoked = dj_access_revoke(data.get("ip"))
+                result = dj_access_admin_status()
+                result.update(revoked)
+                touch_session = True
+            elif action == "dismiss":
+                dj_access_end_pairing("cancelled")
+                result = dj_access_admin_status()
+                result["pairing"] = None
+            else:
+                self.send_json({"ok": False, "message": "Unknown DJ access action."}, 404)
+                return
+        except DJError as exc:
+            self.send_json({"ok": False, "message": str(exc)}, exc.status)
+            return
+        if touch_session:
+            seconds = refresh_token(token, "admin")
+            if seconds:
+                result["admin_seconds"] = seconds
+        self.send_json(result)
+
+    def handle_dj_mode_disable(self, data):
+        if not token_ok(data.get("token"), "admin"):
+            self.send_json({
+                "ok": False, "locked": True, "message": "Admin menu locked.",
+            }, 403)
+            return
+        choice = data.get("queue")
+        if choice not in ("resume", "clear"):
+            self.send_json({"ok": False, "message": "Choose resume or clear for the guest queue."}, 400)
+            return
+        try:
+            result = disable_dj_mode(choice == "clear")
+        except DJError as exc:
+            self.send_json({"ok": False, "message": str(exc)}, exc.status)
+            return
+        self.send_json({
+            "ok": True,
+            "dj_mode": False,
+            "queue_cleared": choice == "clear",
             "warning": result["warning"],
             "message": result["message"],
         })
@@ -3858,13 +4353,40 @@ class DJHandler(Handler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _dj_authorized(self, token):
-        if token_ok(token, "dj"):
+    def _dj_client_ip(self):
+        return normalize_client_ip(self.client_address[0])
+
+    def _dj_cookie(self, name):
+        raw = self.headers.get("Cookie")
+        if not raw:
+            return None
+        jar = SimpleCookie()
+        try:
+            jar.load(raw)
+        except CookieError:
+            return None
+        morsel = jar.get(name)
+        return morsel.value if morsel is not None else None
+
+    def _dj_cookie_header(self, name, value, max_age=None):
+        parts = ["%s=%s" % (name, value), "Path=/", "HttpOnly", "SameSite=Strict"]
+        if max_age is not None:
+            parts.append("Max-Age=%d" % max_age)
+        return "; ".join(parts)
+
+    def _dj_session(self):
+        token = self._dj_cookie(DJ_ACCESS_COOKIE)
+        if dj_access_session_valid(token, self._dj_client_ip()):
+            return token
+        return None
+
+    def _dj_authorized(self):
+        if self._dj_session():
             return True
         self.send_json({
-            "ok": False, "locked": True,
-            "message": "DJ session expired. Enter the kiosk PIN again.",
-        }, 403)
+            "ok": False, "authenticated": False,
+            "message": "DJ access is not active for this device. Request access again.",
+        }, 401)
         return False
 
     def _dj_fail(self, exc):
@@ -3882,8 +4404,27 @@ class DJHandler(Handler):
         if request_path == "/dj/api/state":
             self.send_json(dj_public_state())
             return
+        if request_path == "/dj/api/session":
+            if self._dj_session():
+                self.send_json({
+                    "ok": True, "authenticated": True, "ip": self._dj_client_ip(),
+                })
+            else:
+                self.send_json({
+                    "ok": False, "authenticated": False,
+                    "message": "Request access from the kiosk to use DJ Mode.",
+                }, 401)
+            return
+        if request_path == "/dj/api/access/status":
+            reply = dj_access_client_status(
+                self._dj_cookie(DJ_ACCESS_REQUEST_COOKIE),
+                self._dj_client_ip(),
+                self._dj_cookie(DJ_ACCESS_COOKIE),
+            )
+            self.send_json(reply)
+            return
         if request_path == "/dj/api/library":
-            if not self._dj_authorized(self.headers.get("X-DJ-Token")):
+            if not self._dj_authorized():
                 return
             try:
                 library = dj_library()
@@ -3903,21 +4444,55 @@ class DJHandler(Handler):
         data = self.read_json()
         if data is None:
             return
-        if path == "/dj/api/unlock":
-            self.send_json(*try_unlock(data.get("pin", ""), "dj"))
+        if path == "/dj/api/access/request":
+            if self._dj_session():
+                self.send_json({
+                    "ok": True, "authenticated": True, "state": "authenticated",
+                    "ip": self._dj_client_ip(),
+                })
+                return
+            try:
+                reply = dj_access_request(
+                    self._dj_cookie(DJ_ACCESS_REQUEST_COOKIE), self._dj_client_ip())
+            except DJError as exc:
+                self._dj_fail(exc)
+                return
+            new_secret = reply.pop("_set_request_cookie", None)
+            headers = []
+            if new_secret:
+                headers.append(("Set-Cookie", self._dj_cookie_header(
+                    DJ_ACCESS_REQUEST_COOKIE, new_secret,
+                    DJ_ACCESS_PAIRING_SECONDS + DJ_ACCESS_CODE_SECONDS)))
+            self.send_json(reply, headers=headers)
             return
-        token = data.get("token")
-        if not token:
-            token = self.headers.get("X-DJ-Token")
-        if path == "/dj/api/lock":
-            if isinstance(token, str):
-                with lock:
-                    entry = tokens.get(token)
-                    if entry is not None and entry[1] == "dj":
-                        del tokens[token]
-            self.send_json({"ok": True})
+        if path == "/dj/api/access/verify":
+            if self._dj_session():
+                self.send_json({
+                    "ok": True, "authenticated": True, "state": "authenticated",
+                    "ip": self._dj_client_ip(),
+                })
+                return
+            reply, status = dj_access_verify(
+                self._dj_cookie(DJ_ACCESS_REQUEST_COOKIE),
+                self._dj_client_ip(), data.get("code", ""))
+            session_token = reply.pop("_set_session_cookie", None)
+            headers = []
+            if session_token:
+                headers.append(("Set-Cookie", self._dj_cookie_header(
+                    DJ_ACCESS_COOKIE, session_token, 365 * 24 * 60 * 60)))
+                headers.append(("Set-Cookie", self._dj_cookie_header(
+                    DJ_ACCESS_REQUEST_COOKIE, "", 0)))
+            self.send_json(reply, status, headers)
             return
-        if not self._dj_authorized(token):
+        if path in ("/dj/api/logout", "/dj/api/lock"):
+            token = self._dj_cookie(DJ_ACCESS_COOKIE)
+            dj_access_logout(token)
+            self.send_json(
+                {"ok": True},
+                headers=[("Set-Cookie", self._dj_cookie_header(
+                    DJ_ACCESS_COOKIE, "", 0))])
+            return
+        if not self._dj_authorized():
             return
         try:
             if path == "/dj/api/mode/enable":
@@ -3928,7 +4503,7 @@ class DJHandler(Handler):
                 choice = data.get("queue")
                 if choice not in ("resume", "clear"):
                     raise DJError("Choose resume or clear for the guest queue.", 400)
-                result = disable_dj_mode(choice == "clear", revoke_sessions=False)
+                result = disable_dj_mode(choice == "clear")
                 self.send_json({
                     "ok": True, "message": result["message"],
                     "warning": result["warning"],
@@ -3971,7 +4546,7 @@ class DJHandler(Handler):
             self._dj_fail(exc)
 
     def handle_dj_upload(self, parsed):
-        if not self._dj_authorized(self.headers.get("X-DJ-Token")):
+        if not self._dj_authorized():
             return
         if self.headers.get("Transfer-Encoding") is not None:
             self.close_connection = True

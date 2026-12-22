@@ -1178,7 +1178,12 @@ class DJModeTests(unittest.TestCase):
                          os.path.join(self.config_directory.name, "admin_pin.json")),
             patch.object(kiosk, "DJ_DATA_PATH",
                          os.path.join(self.config_directory.name, "dj_data.json")),
+            patch.object(kiosk, "dj_public_url",
+                         return_value="http://192.168.1.50:8081/"),
         ]
+        with kiosk.dj_access_lock:
+            kiosk.dj_access_state["sessions"].clear()
+            kiosk.dj_access_state["pairing"] = None
         for patcher in self.patchers:
             patcher.start()
         kiosk.load_settings()
@@ -1244,11 +1249,14 @@ class DJModeTests(unittest.TestCase):
         connection.close()
         return result
 
-    def dj_request(self, method, path, body=None, token=None, headers=None, raw=False):
+    def dj_request(self, method, path, body=None, token=None, headers=None, raw=False,
+                   cookie=None, return_headers=False):
         connection = http.client.HTTPConnection("127.0.0.1", self.dj_port, timeout=5)
         request_headers = dict(headers or {})
         if token:
-            request_headers["X-DJ-Token"] = token
+            request_headers["Cookie"] = "%s=%s" % (kiosk.DJ_ACCESS_COOKIE, token)
+        if cookie:
+            request_headers["Cookie"] = cookie
         payload = body
         if body is not None and not raw:
             payload = json.dumps(body).encode("utf-8")
@@ -1256,21 +1264,56 @@ class DJModeTests(unittest.TestCase):
         connection.request(method, path, body=payload, headers=request_headers)
         response = connection.getresponse()
         data = response.read()
-        result = response.status, data
+        response_headers = response.getheaders()
+        status = response.status
         connection.close()
-        return result
+        if return_headers:
+            return status, data, response_headers
+        return status, data
 
-    def dj_post(self, path, body=None, token=None):
-        status, data = self.dj_request("POST", path, body if body is not None else {},
-                                       token=token)
+    def dj_post(self, path, body=None, token=None, cookie=None, return_headers=False):
+        result = self.dj_request(
+            "POST", path, body if body is not None else {},
+            token=token, cookie=cookie, return_headers=return_headers)
+        if return_headers:
+            status, data, headers = result
+            return status, json.loads(data), headers
+        status, data = result
         return status, json.loads(data)
 
-    def dj_token(self):
-        status, data = self.dj_post("/dj/api/unlock", {"pin": "573924"})
+    def set_cookie_from_headers(self, headers, name):
+        for key, value in headers:
+            if key.lower() != "set-cookie" or not value.startswith(name + "="):
+                continue
+            first = value.split(";", 1)[0]
+            return first.split("=", 1)[1]
+        return None
+
+    def pair_dj_client(self):
+        admin = self.admin_token()
+        status, data = self.kiosk_post("/api/dj-access/start", {"token": admin})
         self.assertEqual(status, 200)
-        self.assertEqual(data["scope"], "dj")
-        self.assertEqual(data["seconds"], kiosk.DJ_SESSION_SECONDS)
-        return data["token"]
+        self.assertEqual(data["pairing"]["state"], "waiting")
+        status, data, headers = self.dj_post(
+            "/dj/api/access/request", {}, return_headers=True)
+        self.assertEqual(status, 200)
+        request_secret = self.set_cookie_from_headers(
+            headers, kiosk.DJ_ACCESS_REQUEST_COOKIE)
+        self.assertTrue(request_secret)
+        request_cookie = "%s=%s" % (kiosk.DJ_ACCESS_REQUEST_COOKIE, request_secret)
+        status, data = self.kiosk_post("/api/dj-access/allow", {"token": admin})
+        self.assertEqual(status, 200)
+        code = data["pairing"]["code"]
+        status, data, headers = self.dj_post(
+            "/dj/api/access/verify", {"code": code},
+            cookie=request_cookie, return_headers=True)
+        self.assertEqual(status, 200)
+        session_token = self.set_cookie_from_headers(headers, kiosk.DJ_ACCESS_COOKIE)
+        self.assertTrue(session_token)
+        return session_token
+
+    def dj_token(self):
+        return self.pair_dj_client()
 
     def admin_token(self):
         response, status = kiosk.try_unlock("573924", "admin")
